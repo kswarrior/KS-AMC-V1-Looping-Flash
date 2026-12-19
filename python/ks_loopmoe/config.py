@@ -1,5 +1,5 @@
 """
-Configuration for KS LoopMoE model.
+Configuration for KS AMC V1 Looping Flash model.
 """
 
 from dataclasses import dataclass, field, asdict
