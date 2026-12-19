@@ -268,8 +268,8 @@ class TopKRouter(nn.Module):
             - expert_indices: [batch*seq, top_k] (long)
         """
         # x: [batch, seq, hidden]
-        batch_seq, hidden = x.shape[:2]
-        x_flat = x.view(-1, hidden)
+        batch, seq, hidden = x.shape
+        x_flat = x.view(batch * seq, hidden)
         
         # Router logits
         router_logits = self.router(x_flat)  # [batch*seq, num_experts]
