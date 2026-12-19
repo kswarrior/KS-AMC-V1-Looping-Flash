@@ -47,6 +47,13 @@ class KSAMCV1Config:
     rope_scaling: Optional[dict] = None
     attention_dropout: float = 0.0
     use_qk_norm: bool = True
+
+    # Architecture compatibility options used by pretrained weight conversion.
+    # Defaults preserve the original KS AMC V1 architecture.
+    use_bias: bool = False
+    use_rope: bool = True
+    use_learned_positions: bool = False
+    use_embedding_norm: bool = True
     
     # Vocabulary
     vocab_size: int = 32768
