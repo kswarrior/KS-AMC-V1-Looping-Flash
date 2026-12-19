@@ -1,0 +1,18 @@
+[package]
+name = "ks-tokenizer"
+description = "KS LoopMoE tokenizer wrapper and utilities"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+tokenizers = { version = "0.19", features = ["serialization"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+rayon = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+half = { workspace = true }
