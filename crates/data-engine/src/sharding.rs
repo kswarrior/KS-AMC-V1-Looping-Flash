@@ -31,7 +31,7 @@ pub struct ShardWriter {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct ShardHeader {
-    pub magic: [u8; 8],
+    pub magic: [u8; 9],
     pub version: u32,
     pub num_sequences: u64,
     pub sequence_length: u32,
@@ -39,7 +39,7 @@ pub struct ShardHeader {
     pub num_shards: u32,
     pub shard_id: u32,
     pub flags: u32,
-    pub reserved: [u8; 24],
+    pub reserved: [u8; 23],
 }
 
 impl ShardHeader {
