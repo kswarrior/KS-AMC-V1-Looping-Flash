@@ -78,11 +78,7 @@ pub fn run_pipeline(config: DataEngineConfig) -> Result<()> {
     let documents = cleaning::clean(documents, &config)?;
     tracing::info!("After cleaning: {} documents", documents.len());
     
-    // Stage 3: Language identification
-    let documents = language_id::identify(documents, &config)?;
-    tracing::info!("Language identification complete");
-    
-    // Stage 4: Exact deduplication
+    // Stage 3: Exact deduplication (on cleaned documents)
     let documents = if config.dedup_exact {
         deduplication::exact_dedup(&documents)?
     } else {
@@ -90,13 +86,17 @@ pub fn run_pipeline(config: DataEngineConfig) -> Result<()> {
     };
     tracing::info!("After exact dedup: {} documents", documents.len());
     
-    // Stage 5: Near-deduplication (MinHash LSH)
+    // Stage 4: Near-deduplication (MinHash LSH)
     let documents = if config.dedup_minhash {
         deduplication::minhash_dedup(&documents, &config)?
     } else {
         documents
     };
     tracing::info!("After minhash dedup: {} documents", documents.len());
+    
+    // Stage 5: Language identification
+    let documents = language_id::identify(documents, &config)?;
+    tracing::info!("Language identification complete");
     
     // Stage 6: Tokenization
     let tokenized = tokenization::tokenize(documents, &config)?;
