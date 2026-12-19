@@ -40,6 +40,7 @@ arrayvec = { workspace = true }
 chrono = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
+num-cpus = { workspace = true }
 
 # For language detection
 whatlang = "0.15"
