@@ -1,0 +1,577 @@
+name: KS-AMC-V1-Looping-Flash
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ks-panel-testing-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          check-latest: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.7'
+          check-latest: true
+
+      - name: Verify environment
+        run: |
+          set -e
+          node --version
+          npm --version
+          go version
+          git --version
+          gh --version
+
+      - name: Prepare Git
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main >/dev/null 2>&1 || true
+          git checkout -B main origin/main
+          printf "node_modules/\n**/node_modules/\n" >> .git/info/exclude
+          echo "Git workspace ready."
+
+      - name: Install OpenCode & start panel (test)
+        run: |
+          set -e
+          curl -fsSL https://opencode.ai/install | bash
+          export PATH="$HOME/.opencode/bin:$PATH"
+
+          bash retest.sh > retest.log 2>&1 &
+
+          echo "OpenCode:"
+          opencode --version
+
+      - name: Install cloudflared
+        run: |
+          set -e
+
+          curl -fL \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
+            -o /tmp/cloudflared
+
+          chmod +x /tmp/cloudflared
+          sudo install /tmp/cloudflared /usr/local/bin/cloudflared
+
+          cloudflared --version
+
+      - name: Start OpenCode Web UI
+        run: |
+          set -e
+
+          rm -f /tmp/opencode.log
+          rm -f /tmp/opencode.pid
+
+          export PATH="$HOME/.opencode/bin:$PATH"
+
+          nohup opencode web \
+            --port 7070 \
+            --hostname 0.0.0.0 \
+            > /tmp/opencode.log 2>&1 &
+
+          OPENCODE_PID=$!
+          echo "$OPENCODE_PID" > /tmp/opencode.pid
+
+          READY=0
+
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:7070/ > /dev/null 2>&1; then
+              READY=1
+              break
+            fi
+
+            if ! kill -0 "$OPENCODE_PID" 2>/dev/null; then
+              echo "OpenCode stopped unexpectedly."
+              cat /tmp/opencode.log
+              exit 1
+            fi
+
+            sleep 2
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "OpenCode Web UI did not become ready."
+            cat /tmp/opencode.log
+            exit 1
+          fi
+
+          echo "OpenCode Web UI is running on port 7070."
+
+      # ==========================================
+      # TWO SEPARATE CLOUDFLARE QUICK TUNNELS
+      # ==========================================
+
+      - name: Start Both Cloudflare Quick Tunnels
+        run: |
+          set -euo pipefail
+
+          start_quick_tunnel() {
+            local name="$1"
+            local port="$2"
+
+            local log="/tmp/cloudflared-${name}.log"
+            local pidfile="/tmp/cloudflared-${name}.pid"
+
+            local TUNNEL_URL=""
+            local CLOUDFLARED_PID=""
+
+            for attempt in 1 2 3; do
+
+              rm -f "$log" "$pidfile"
+
+              echo "" >&2
+              echo "==========================================" >&2
+              echo "Starting ${name} tunnel: port ${port}" >&2
+              echo "Attempt ${attempt}/3" >&2
+              echo "==========================================" >&2
+
+              nohup cloudflared tunnel \
+                --url "http://127.0.0.1:${port}" \
+                --no-autoupdate \
+                > "$log" 2>&1 &
+
+              CLOUDFLARED_PID=$!
+
+              echo "$CLOUDFLARED_PID" > "$pidfile"
+
+              TUNNEL_URL=""
+
+              for i in $(seq 1 60); do
+
+                TUNNEL_URL=$(
+                  grep -Eo 'https://[A-Za-z0-9.-]+\.trycloudflare\.com' \
+                    "$log" |
+                  head -n 1 || true
+                )
+
+                if [ -n "$TUNNEL_URL" ]; then
+                  break
+                fi
+
+                if ! kill -0 "$CLOUDFLARED_PID" 2>/dev/null; then
+                  break
+                fi
+
+                sleep 2
+              done
+
+              if [ -n "$TUNNEL_URL" ]; then
+                echo "Tunnel ${name} started successfully." >&2
+                echo "$TUNNEL_URL"
+                return 0
+              fi
+
+              echo "Tunnel ${name} startup failed." >&2
+              cat "$log" >&2 || true
+
+              kill "$CLOUDFLARED_PID" 2>/dev/null || true
+              wait "$CLOUDFLARED_PID" 2>/dev/null || true
+
+              if grep -qE 'status 429|429' "$log"; then
+
+                if [ "$attempt" -lt 3 ]; then
+                  WAIT_TIME=$((attempt * 30))
+
+                  echo "Cloudflare rate limit detected." >&2
+                  echo "Retrying in ${WAIT_TIME} seconds..." >&2
+
+                  sleep "$WAIT_TIME"
+                  continue
+                fi
+              fi
+
+              echo "Failed to start ${name} tunnel." >&2
+              return 1
+
+            done
+
+            return 1
+          }
+
+          # Port 8080: KS Panel
+          PANEL_TUNNEL_URL="$(start_quick_tunnel panel 8080)"
+
+          # Port 7070: OpenCode
+          OPENCODE_TUNNEL_URL="$(start_quick_tunnel opencode 7070)"
+
+          # Export both URLs to subsequent workflow steps.
+          echo "PANEL_TUNNEL_URL=${PANEL_TUNNEL_URL}" >> "$GITHUB_ENV"
+          echo "OPENCODE_TUNNEL_URL=${OPENCODE_TUNNEL_URL}" >> "$GITHUB_ENV"
+
+          echo ""
+          echo "=========================================="
+          echo "KS PANEL PUBLIC URL:"
+          echo "$PANEL_TUNNEL_URL"
+          echo ""
+          echo "OPENCODE PUBLIC URL:"
+          echo "$OPENCODE_TUNNEL_URL"
+          echo "=========================================="
+
+          # GitHub Actions Summary
+          {
+            echo "## Cloudflare Quick Tunnels"
+            echo ""
+            echo "| Service | Local Port | Public URL |"
+            echo "|---|---|---|"
+            echo "| KS Panel | 8080 | ${PANEL_TUNNEL_URL} |"
+            echo "| OpenCode | 7070 | ${OPENCODE_TUNNEL_URL} |"
+            echo ""
+            echo "Both tunnels are running independently."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ==========================================
+      # REPOSITORY MONITOR & AUTO SYNC
+      # ==========================================
+
+      - name: Monitor repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ks-release
+          RELEASE_TITLE: KS Release
+        run: |
+          START_TIME=$(date +%s)
+          END_TIME=$((START_TIME + 21000))
+
+          publish_release() {
+            local assets=("$@")
+
+            if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+
+              if [ "${#assets[@]}" -gt 0 ]; then
+                gh release create \
+                  "$RELEASE_TAG" \
+                  "${assets[@]}" \
+                  --target "$(git rev-parse HEAD)" \
+                  --title "$RELEASE_TITLE" \
+                  --generate-notes \
+                  >/dev/null 2>&1 || true
+              else
+                gh release create \
+                  "$RELEASE_TAG" \
+                  --target "$(git rev-parse HEAD)" \
+                  --title "$RELEASE_TITLE" \
+                  --generate-notes \
+                  >/dev/null 2>&1 || true
+              fi
+
+              return 0
+            fi
+
+            if [ "${#assets[@]}" -gt 0 ]; then
+              gh release upload \
+                "$RELEASE_TAG" \
+                "${assets[@]}" \
+                --clobber \
+                >/dev/null 2>&1 || true
+            fi
+
+            gh release edit \
+              "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
+              --target "$(git rev-parse HEAD)" \
+              >/dev/null 2>&1 || true
+          }
+
+          collect_release_assets() {
+            RELEASE_ASSETS=()
+
+            while IFS= read -r FILE; do
+              if [ -f "$FILE" ]; then
+                RELEASE_ASSETS+=("$FILE")
+              fi
+            done < <(
+              git diff \
+                --cached \
+                --name-only \
+                --diff-filter=ACMRT \
+                -- \
+                'release/ksedge/**' \
+                'release/kspanel/**' \
+                'library/**' \
+                2>/dev/null
+            )
+          }
+
+          commit_local_changes() {
+            git add -A >/dev/null 2>&1 || true
+
+            git reset -- \
+              ':(glob)node_modules/**' \
+              ':(glob)**/node_modules/**' \
+              >/dev/null 2>&1 || true
+
+            if git diff --cached --quiet; then
+              return 0
+            fi
+
+            collect_release_assets
+
+            if git commit -m "Auto sync changes" >/dev/null 2>&1; then
+              publish_release "${RELEASE_ASSETS[@]}"
+            fi
+
+            return 0
+          }
+
+          push_with_retry() {
+            for ATTEMPT in $(seq 1 10); do
+
+              if git push origin main:main >/dev/null 2>&1; then
+                return 0
+              fi
+
+              git fetch origin main >/dev/null 2>&1 || true
+
+              git rebase --autostash origin/main >/dev/null 2>&1
+
+              if [ "$?" -ne 0 ]; then
+                git rebase --abort >/dev/null 2>&1 || true
+              fi
+
+              sleep 2
+            done
+
+            return 1
+          }
+
+          while true; do
+
+            CURRENT_TIME=$(date +%s)
+
+            if [ "$CURRENT_TIME" -ge "$END_TIME" ]; then
+              break
+            fi
+
+            git fetch origin main >/dev/null 2>&1 || true
+
+            git status \
+              --porcelain \
+              --untracked-files=all \
+              > /tmp/monitor-status.txt 2>/dev/null || true
+
+            grep -vE '(^|/)(node_modules)(/|$)' \
+              /tmp/monitor-status.txt \
+              > /tmp/monitor-status-clean.txt 2>/dev/null || true
+
+            if [ -s /tmp/monitor-status-clean.txt ]; then
+              commit_local_changes
+            fi
+
+            git fetch origin main >/dev/null 2>&1 || true
+
+            LOCAL_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo "")
+            REMOTE_COMMIT=$(git rev-parse origin/main 2>/dev/null || echo "")
+
+            if [ -n "$LOCAL_COMMIT" ] && [ -n "$REMOTE_COMMIT" ]; then
+
+              if [ "$LOCAL_COMMIT" = "$REMOTE_COMMIT" ]; then
+                :
+
+              elif git merge-base --is-ancestor origin/main HEAD >/dev/null 2>&1; then
+                push_with_retry || true
+
+              elif git merge-base --is-ancestor HEAD origin/main >/dev/null 2>&1; then
+                git reset --hard origin/main >/dev/null 2>&1 || true
+
+              else
+                if ! git rebase --autostash origin/main >/dev/null 2>&1; then
+                  git rebase --abort >/dev/null 2>&1 || true
+                else
+                  push_with_retry || true
+                fi
+              fi
+
+            fi
+
+            sleep 25
+
+          done
+
+      # ==========================================
+      # FINAL REPOSITORY CHECK
+      # ==========================================
+
+      - name: Final repository check
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ks-release
+          RELEASE_TITLE: KS Release
+        continue-on-error: true
+        run: |
+          git fetch origin main >/dev/null 2>&1 || true
+
+          git status \
+            --porcelain \
+            --untracked-files=all \
+            > /tmp/final-status.txt 2>/dev/null || true
+
+          grep -vE '(^|/)(node_modules)(/|$)' \
+            /tmp/final-status.txt \
+            > /tmp/final-status-clean.txt 2>/dev/null || true
+
+          if [ -s /tmp/final-status-clean.txt ]; then
+
+            git add -A >/dev/null 2>&1 || true
+
+            git reset -- \
+              ':(glob)node_modules/**' \
+              ':(glob)**/node_modules/**' \
+              >/dev/null 2>&1 || true
+
+            if ! git diff --cached --quiet; then
+
+              RELEASE_ASSETS=()
+
+              while IFS= read -r FILE; do
+                if [ -f "$FILE" ]; then
+                  RELEASE_ASSETS+=("$FILE")
+                fi
+              done < <(
+                git diff \
+                  --cached \
+                  --name-only \
+                  --diff-filter=ACMRT \
+                  -- \
+                  'release/ksedge/**' \
+                  'release/kspanel/**' \
+                  'library/**' \
+                  2>/dev/null
+              )
+
+              git commit -m "Final sync changes" >/dev/null 2>&1 || true
+
+              git fetch origin main >/dev/null 2>&1 || true
+
+              git rebase --autostash origin/main >/dev/null 2>&1 || {
+                git rebase --abort >/dev/null 2>&1 || true
+              }
+
+              for ATTEMPT in $(seq 1 10); do
+
+                if git push origin main:main >/dev/null 2>&1; then
+                  break
+                fi
+
+                git fetch origin main >/dev/null 2>&1 || true
+
+                git rebase --autostash origin/main >/dev/null 2>&1 || {
+                  git rebase --abort >/dev/null 2>&1 || true
+                }
+
+                sleep 2
+              done
+
+              if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+
+                if [ "${#RELEASE_ASSETS[@]}" -gt 0 ]; then
+                  gh release create \
+                    "$RELEASE_TAG" \
+                    "${RELEASE_ASSETS[@]}" \
+                    --target "$(git rev-parse HEAD)" \
+                    --title "$RELEASE_TITLE" \
+                    --generate-notes \
+                    >/dev/null 2>&1 || true
+                else
+                  gh release create \
+                    "$RELEASE_TAG" \
+                    --target "$(git rev-parse HEAD)" \
+                    --title "$RELEASE_TITLE" \
+                    --generate-notes \
+                    >/dev/null 2>&1 || true
+                fi
+
+              else
+
+                if [ "${#RELEASE_ASSETS[@]}" -gt 0 ]; then
+                  gh release upload \
+                    "$RELEASE_TAG" \
+                    "${RELEASE_ASSETS[@]}" \
+                    --clobber \
+                    >/dev/null 2>&1 || true
+                fi
+
+                gh release edit \
+                  "$RELEASE_TAG" \
+                  --title "$RELEASE_TITLE" \
+                  --target "$(git rev-parse HEAD)" \
+                  >/dev/null 2>&1 || true
+
+              fi
+
+            fi
+
+          elif ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+
+            gh release create \
+              "$RELEASE_TAG" \
+              --target "$(git rev-parse HEAD)" \
+              --title "$RELEASE_TITLE" \
+              --generate-notes \
+              >/dev/null 2>&1 || true
+
+          fi
+
+      # ==========================================
+      # CLEANUP
+      # ==========================================
+
+      - name: Stop OpenCode
+        if: always()
+        run: |
+          if [ -f /tmp/opencode.pid ]; then
+            kill "$(cat /tmp/opencode.pid)" 2>/dev/null || true
+          fi
+
+          pkill -f "opencode web" 2>/dev/null || true
+
+      - name: Stop Cloudflare Tunnels
+        if: always()
+        run: |
+          for pidfile in \
+            /tmp/cloudflared-panel.pid \
+            /tmp/cloudflared-opencode.pid
+          do
+            if [ -f "$pidfile" ]; then
+              kill "$(cat "$pidfile")" 2>/dev/null || true
+            fi
+          done
+
+      - name: Show service logs on failure
+        if: failure()
+        run: |
+          echo "===== OpenCode Log ====="
+          cat /tmp/opencode.log 2>/dev/null || true
+
+          echo "===== Panel Tunnel Log ====="
+          cat /tmp/cloudflared-panel.log 2>/dev/null || true
+
+          echo "===== OpenCode Tunnel Log ====="
+          cat /tmp/cloudflared-opencode.log 2>/dev/null || true
+
+          echo "===== Panel Test Log ====="
+          cat retest.log 2>/dev/null || true
