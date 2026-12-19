@@ -79,12 +79,19 @@ class SimpleTokenizer:
         
         for token in tokens:
             if token in self.vocab:
-                ids.append(self.vocab[token])
+                token_id = self.vocab[token]
+                # Clamp to model vocab size
+                if token_id >= 32768:
+                    token_id = 32767  # UNK token
+                ids.append(token_id)
             else:
                 # Fallback: encode character by character
                 for ch in token:
                     if ch in self.vocab:
-                        ids.append(self.vocab[ch])
+                        token_id = self.vocab[ch]
+                        if token_id >= 32768:
+                            token_id = 32767
+                        ids.append(token_id)
                     else:
                         ids.append(self.vocab.get('Ġ', self.vocab.get(' ', 0)))
         
