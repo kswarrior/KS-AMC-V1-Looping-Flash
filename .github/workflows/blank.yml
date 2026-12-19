@@ -87,7 +87,7 @@ jobs:
 
           export PATH="$HOME/.opencode/bin:$PATH"
 
-          nohup opencode web \
+          nohup opencode serve \
             --port 7070 \
             --hostname 0.0.0.0 \
             > /tmp/opencode.log 2>&1 &
@@ -501,6 +501,7 @@ jobs:
                     "$RELEASE_TAG" \
                     --target "$(git rev-parse HEAD)" \
                     --title "$RELEASE_TITLE" \
+                    --target "$(git rev-parse HEAD)" \
                     --generate-notes \
                     >/dev/null 2>&1 || true
                 fi
@@ -547,7 +548,7 @@ jobs:
             kill "$(cat /tmp/opencode.pid)" 2>/dev/null || true
           fi
 
-          pkill -f "opencode web" 2>/dev/null || true
+          pkill -f "opencode serve" 2>/dev/null || true
 
       - name: Stop Cloudflare Tunnels
         if: always()
