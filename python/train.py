@@ -19,7 +19,7 @@ import torch.distributed as dist
 sys.path.insert(0, str(Path(__file__).parent / "python"))
 
 from ks_loopmoe.config import KSAMCV1Config, get_config
-from ks_loopmoe.model import LoopMoEModel, create_model
+from ks_loopmoe.model import KSAMCV1Model, create_model
 from ks_loopmoe.training import (
     TrainingConfig,
     create_dataloaders,

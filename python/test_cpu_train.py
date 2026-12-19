@@ -15,7 +15,7 @@ import torch.nn as nn
 sys.path.insert(0, str(os.path.join(os.path.dirname(__file__), "python")))
 
 from ks_loopmoe.config import KSAMCV1Config, get_config
-from ks_loopmoe.model import LoopMoEModel, create_model
+from ks_loopmoe.model import KSAMCV1Model, create_model
 from ks_loopmoe.training import TrainingConfig, train_step, create_optimizer, get_lr_schedule
 from ks_loopmoe.data import LoopMoEDataset
 from torch.utils.data import DataLoader

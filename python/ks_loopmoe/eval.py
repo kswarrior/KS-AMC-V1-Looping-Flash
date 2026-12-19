@@ -11,14 +11,14 @@ import torch
 import torch.nn.functional as F
 from tqdm import tqdm
 
-from .model import LoopMoEModel, LoopMoEOutput
+from .model import KSAMCV1Model, KSAMCV1Output
 from .config import KSAMCV1Config
 from .data import create_dataloader
 
 
 @torch.no_grad()
 def evaluate_perplexity(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     data_dir: str,
     config: KSAMCV1Config,
     batch_size: int = 32,
@@ -60,7 +60,7 @@ def evaluate_perplexity(
             attention_mask = attention_mask.to(device, non_blocking=True)
         
         with torch.autocast(device_type=device.type, dtype=dtype, enabled=config.compute_dtype != "float32"):
-            outputs: LoopMoEOutput = model(
+            outputs: KSAMCV1Output = model(
                 input_ids,
                 attention_mask=attention_mask,
                 return_aux_loss=True,
@@ -100,7 +100,7 @@ def evaluate_perplexity(
 
 @torch.no_grad()
 def evaluate_generation(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     tokenizer,
     prompts: List[str],
     max_new_tokens: int = 100,
@@ -136,7 +136,7 @@ def evaluate_generation(
 
 
 def run_humaneval(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     tokenizer,
     data_dir: str,
     device: Optional[torch.device] = None,
@@ -156,7 +156,7 @@ def run_humaneval(
 
 
 def run_mbpp(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     tokenizer,
     data_dir: str,
     device: Optional[torch.device] = None,
@@ -170,7 +170,7 @@ def run_mbpp(
 
 
 def run_code_completion(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     tokenizer,
     data_dir: str,
     device: Optional[torch.device] = None,
@@ -184,7 +184,7 @@ def run_code_completion(
 
 
 def comprehensive_eval(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     tokenizer,
     data_dir: str,
     config: KSAMCV1Config,

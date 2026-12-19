@@ -18,7 +18,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, IterableDataset
 from torch.amp import GradScaler, autocast
 
-from .model import LoopMoEModel, LoopMoEOutput
+from .model import KSAMCV1Model, KSAMCV1Output
 from .config import KSAMCV1Config
 
 
@@ -222,7 +222,7 @@ def get_lr_schedule(
     return lr
 
 
-def create_optimizer(model: LoopMoEModel, config: TrainingConfig) -> torch.optim.Optimizer:
+def create_optimizer(model: KSAMCV1Model, config: TrainingConfig) -> torch.optim.Optimizer:
     """Create optimizer with parameter groups."""
     
     # Separate parameter groups
@@ -254,7 +254,7 @@ def create_optimizer(model: LoopMoEModel, config: TrainingConfig) -> torch.optim
 
 
 def train_step(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     batch: Tuple[torch.Tensor, torch.Tensor],
     optimizer: torch.optim.Optimizer,
     scaler: Optional[GradScaler],
@@ -273,7 +273,7 @@ def train_step(
     dtype = torch.bfloat16 if config.mixed_precision == "bf16" else torch.float16
     
     with autocast(device_type=device.type, dtype=dtype, enabled=config.mixed_precision != "fp32"):
-        outputs: LoopMoEOutput = model(
+        outputs: KSAMCV1Output = model(
             input_ids,
             return_aux_loss=True,
             return_router_logits=False,
@@ -333,7 +333,7 @@ def train_step(
 
 @torch.no_grad()
 def evaluate(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     val_loader: DataLoader,
     config: TrainingConfig,
     device: torch.device,
@@ -355,7 +355,7 @@ def evaluate(
         target_ids = target_ids.to(device, non_blocking=True)
         
         with autocast(device_type=device.type, dtype=dtype, enabled=config.mixed_precision != "fp32"):
-            outputs: LoopMoEOutput = model(
+            outputs: KSAMCV1Output = model(
                 input_ids,
                 return_aux_loss=True,
             )
@@ -390,7 +390,7 @@ def evaluate(
 
 
 def save_checkpoint(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     optimizer: torch.optim.Optimizer,
     scaler: Optional[GradScaler],
     step: int,
@@ -446,7 +446,7 @@ def save_checkpoint(
 
 def load_checkpoint(
     checkpoint_path: Path,
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     optimizer: Optional[torch.optim.Optimizer] = None,
     scaler: Optional[GradScaler] = None,
     device: Optional[torch.device] = None,
@@ -471,7 +471,7 @@ def load_checkpoint(
 
 
 def train(
-    model: LoopMoEModel,
+    model: KSAMCV1Model,
     train_loader: DataLoader,
     val_loader: DataLoader,
     config: TrainingConfig,

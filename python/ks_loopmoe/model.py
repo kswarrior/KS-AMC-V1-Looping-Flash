@@ -22,7 +22,7 @@ from .config import KSAMCV1Config
 
 
 @dataclass
-class LoopMoEOutput:
+class KSAMCV1Output:
     logits: Tensor
     aux_loss: Optional[Tensor] = None
     router_logits: Optional[List[Tensor]] = None
@@ -439,7 +439,7 @@ class TransformerBlock(nn.Module):
         return x, new_kv_cache, router_logits, aux_loss
 
 
-class LoopMoEModel(nn.Module):
+class KSAMCV1Model(nn.Module):
     """
     KS LoopMoE: Looped Mixture-of-Experts Transformer.
     
@@ -513,7 +513,7 @@ class LoopMoEModel(nn.Module):
         use_cache: bool = False,
         return_aux_loss: bool = True,
         return_router_logits: bool = False,
-    ) -> LoopMoEOutput:
+    ) -> KSAMCV1Output:
         """
         Args:
             input_ids: [batch, seq_len]
@@ -590,7 +590,7 @@ class LoopMoEModel(nn.Module):
         x = self.final_norm(x)
         logits = self.lm_head(x)
         
-        return LoopMoEOutput(
+        return KSAMCV1Output(
             logits=logits,
             aux_loss=total_aux_loss if return_aux_loss else None,
             router_logits=all_router_logits if return_router_logits else None,
@@ -688,9 +688,9 @@ class LoopMoEModel(nn.Module):
         return counts
 
 
-def create_model(config: KSAMCV1Config, device: Optional[torch.device] = None) -> LoopMoEModel:
+def create_model(config: KSAMCV1Config, device: Optional[torch.device] = None) -> KSAMCV1Model:
     """Factory function to create model."""
-    model = LoopMoEModel(config)
+    model = KSAMCV1Model(config)
     if device is not None:
         model = model.to(device)
     return model
