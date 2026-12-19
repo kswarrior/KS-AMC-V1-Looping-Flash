@@ -1,5 +1,5 @@
 """
-KS LoopMoE Model Implementation
+KS AMC V1 Looping Flash Model Implementation
 
 A decoder-only recurrent Mixture-of-Experts Transformer with:
 - Prefix blocks (processed once)
@@ -441,7 +441,7 @@ class TransformerBlock(nn.Module):
 
 class KSAMCV1Model(nn.Module):
     """
-    KS LoopMoE: Looped Mixture-of-Experts Transformer.
+    KS AMC V1 Looping Flash: Looped Mixture-of-Experts Transformer.
     
     Architecture:
     - Prefix blocks: processed once at the beginning
