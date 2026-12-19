@@ -31,7 +31,18 @@ import torch
 import torch.nn.functional as F
 import yaml
 
+from .checkpoint import (
+    INTEGRITY_NAME,
+    SAFETENSORS_NAME,
+    build_integrity_manifest,
+    compute_file_sha256,
+    save_model_safetensors,
+    tensor_sha256,
+    verify_checkpoint_integrity,
+    write_integrity_manifest,
+)
 from .config import KSAMCV1Config
+from .cpu import configure_cpu_threads, memory_snapshot
 from .inference import AI_NAME, FULL_MODEL_NAME, generate_text, load_checkpoint, load_tokenizer
 from .model import KSAMCV1Model, create_model
 
@@ -72,6 +83,12 @@ def resolve_source(source: str, download_dir: Optional[str] = None) -> Path:
 
 
 def load_source_checkpoint(source_dir: Path) -> Tuple[dict, Dict[str, torch.Tensor]]:
+    """Load source config and memory-map the PyTorch weights file.
+
+    ``torch.load(..., mmap=True)`` maps source tensors lazily from disk; the
+    conversion loop then touches source layers one at a time instead of
+    materialising a second full copy of the checkpoint.
+    """
     config_path = source_dir / "config.json"
     weights_path = source_dir / "pytorch_model.bin"
     if not config_path.exists():
@@ -81,8 +98,38 @@ def load_source_checkpoint(source_dir: Path) -> Tuple[dict, Dict[str, torch.Tens
 
     with open(config_path, "r", encoding="utf-8") as f:
         source_config = json.load(f)
-    state_dict = torch.load(weights_path, map_location="cpu", weights_only=True)
+    try:
+        state_dict = torch.load(
+            weights_path, map_location="cpu", weights_only=True, mmap=True
+        )
+    except (TypeError, RuntimeError, ValueError):
+        # Older PyTorch versions may not support mmap=True for every format.
+        state_dict = torch.load(weights_path, map_location="cpu", weights_only=True)
     return source_config, state_dict
+
+
+def create_conversion_model(config: KSAMCV1Config, seed: int = 42) -> KSAMCV1Model:
+    """Build the conversion target without random-initialising pretrained slots.
+
+    The model is constructed on the meta device, materialised with
+    ``to_empty`` (no 337M-parameter random init pass), tied embeddings are
+    restored, non-persistent buffers are recomputed, and only genuinely new
+    components (routers, residual scales) are initialised.
+    """
+    with torch.device("meta"):
+        model = KSAMCV1Model(config)
+    model = model.to_empty(device="cpu")
+    if config.tie_word_embeddings:
+        model.lm_head.weight = model.tok_emb.weight
+    model.reinitialize_non_persistent_buffers()
+    generator = torch.Generator().manual_seed(int(seed))
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if ".moe.router.router." in name:
+                param.normal_(0.0, config.initializer_range, generator=generator)
+            elif name.endswith(".residual_scale"):
+                param.fill_(1.0)
+    return model
 
 
 def build_target_config(
@@ -213,14 +260,16 @@ def convert_weights(
         _copy_to_param(model, target, tensor, filled)
 
     # --- Metadata / embeddings ---
-    wte = source_state["transformer.wte.weight"].float()
+    wte_raw = source_state["transformer.wte.weight"]
     lm_head = source_state.get("lm_head.weight")
-    if lm_head is not None and not torch.equal(lm_head, source_state["transformer.wte.weight"]):
-        raise ValueError("Source checkpoint has untied lm_head; refusing silent weight replacement")
+    if lm_head is not None and lm_head.data_ptr() != wte_raw.data_ptr():
+        if not torch.equal(lm_head, wte_raw):
+            raise ValueError("Source checkpoint has untied lm_head; refusing silent weight replacement")
     mapped_source_keys.add("transformer.wte.weight")
     if lm_head is not None:
         mapped_source_keys.add("lm_head.weight")
-    copy("tok_emb.weight", wte)
+    wte = wte_raw.float()
+    del wte_raw
 
     wpe = source_state["transformer.wpe.weight"].float()
     if wpe.shape[0] != config.max_sequence_length:
