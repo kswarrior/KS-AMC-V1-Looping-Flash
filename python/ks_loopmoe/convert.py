@@ -436,6 +436,135 @@ def convert_weights(
     return mapping_report
 
 
+def validate_weight_mapping_integrity(
+    model: KSAMCV1Model,
+    source_state: Dict[str, torch.Tensor],
+    config: KSAMCV1Config,
+) -> Dict:
+    """Verify every mapped pretrained target tensor equals its source transform.
+
+    This is an exact tensor-level integrity check (no sampling): embeddings,
+    final norm, attention projections, LayerNorm parameters, and all expert
+    copies (including the 0.5 down-projection split) are compared against the
+    memory-mapped source tensors.
+    """
+    checked = 0
+    mismatches: List[str] = []
+    max_abs = 0.0
+
+    def verify(target_name: str, expected: torch.Tensor) -> None:
+        nonlocal checked, max_abs
+        param = model.get_parameter(target_name).detach()
+        expected_t = expected.to(device=param.device, dtype=param.dtype)
+        if tuple(param.shape) != tuple(expected_t.shape):
+            mismatches.append(
+                f"{target_name}: shape {tuple(param.shape)} != {tuple(expected_t.shape)}"
+            )
+            return
+        diff = (param - expected_t).abs().max().item() if param.numel() else 0.0
+        if diff > max_abs:
+            max_abs = float(diff)
+        if diff != 0.0:
+            mismatches.append(f"{target_name}: max_abs_diff={diff:.3e}")
+        checked += 1
+
+    verify("tok_emb.weight", source_state["transformer.wte.weight"].float())
+    verify("pos_emb.weight", source_state["transformer.wpe.weight"].float())
+    verify("final_norm.weight", source_state["transformer.ln_f.weight"].float())
+    verify("final_norm.bias", source_state["transformer.ln_f.bias"].float())
+
+    split_size = config.hidden_size
+    for layer_idx, block_path in _layer_block_plan(config):
+        def src(suffix: str) -> torch.Tensor:
+            key = f"transformer.h.{layer_idx}.{suffix}"
+            if key not in source_state:
+                raise KeyError(f"Missing source weight during integrity check: {key}")
+            return source_state[key]
+
+        verify(f"{block_path}.attn_norm.weight", src("ln_1.weight").float())
+        verify(f"{block_path}.attn_norm.bias", src("ln_1.bias").float())
+        verify(f"{block_path}.moe_norm.weight", src("ln_2.weight").float())
+        verify(f"{block_path}.moe_norm.bias", src("ln_2.bias").float())
+
+        c_attn_w = src("attn.c_attn.weight").float().t().contiguous()
+        c_attn_b = src("attn.c_attn.bias").float()
+        q_w, k_w, v_w = torch.split(c_attn_w, split_size, dim=0)
+        q_b, k_b, v_b = torch.split(c_attn_b, split_size, dim=0)
+        verify(f"{block_path}.attention.q_proj.weight", q_w)
+        verify(f"{block_path}.attention.k_proj.weight", k_w)
+        verify(f"{block_path}.attention.v_proj.weight", v_w)
+        verify(f"{block_path}.attention.q_proj.bias", q_b)
+        verify(f"{block_path}.attention.k_proj.bias", k_b)
+        verify(f"{block_path}.attention.v_proj.bias", v_b)
+        verify(
+            f"{block_path}.attention.o_proj.weight",
+            src("attn.c_proj.weight").float().t().contiguous(),
+        )
+        verify(f"{block_path}.attention.o_proj.bias", src("attn.c_proj.bias").float())
+
+        fc_w = src("mlp.c_fc.weight").float().t().contiguous()
+        fc_b = src("mlp.c_fc.bias").float()
+        down_w = src("mlp.c_proj.weight").float().t().contiguous() * 0.5
+        down_b = src("mlp.c_proj.bias").float() * 0.5
+        expert_paths = [
+            f"{block_path}.moe.shared_experts.{j}"
+            for j in range(config.num_shared_experts)
+        ] + [
+            f"{block_path}.moe.routed_experts.{j}"
+            for j in range(config.num_routed_experts)
+        ]
+        for expert_path in expert_paths:
+            verify(f"{expert_path}.up_proj.weight", fc_w)
+            verify(f"{expert_path}.up_proj.bias", fc_b)
+            verify(f"{expert_path}.down_proj.weight", down_w)
+            verify(f"{expert_path}.down_proj.bias", down_b)
+
+    passed = not mismatches and max_abs == 0.0
+    result = {
+        "checked_target_tensors": checked,
+        "max_abs_diff": max_abs,
+        "exact_match": passed,
+        "mismatches": mismatches[:20],
+        "passed": passed,
+    }
+    if not passed:
+        raise RuntimeError(f"Weight mapping integrity check failed: {result}")
+    return result
+
+
+def build_source_integrity_info(
+    source_dir: Path,
+    source_state: Dict[str, torch.Tensor],
+) -> Dict:
+    """Hash the source weights file and every mapped source tensor."""
+    weights_path = source_dir / "pytorch_model.bin"
+    ignored = sorted(
+        key
+        for key in source_state
+        if key.endswith(".attn.bias") or key.endswith(".attn.masked_bias")
+    )
+    tensor_hashes: Dict[str, Dict] = {}
+    for key in sorted(source_state):
+        if key in ignored:
+            continue
+        tensor = source_state[key]
+        tensor_hashes[key] = {
+            "sha256": tensor_sha256(tensor),
+            "shape": list(tensor.shape),
+            "dtype": str(tensor.dtype).replace("torch.", ""),
+            "numel": int(tensor.numel()),
+        }
+    return {
+        "path": str(weights_path),
+        "size_bytes": weights_path.stat().st_size,
+        "sha256": compute_file_sha256(weights_path),
+        "loaded_with_mmap": True,
+        "total_tensors_in_source": len(source_state),
+        "ignored_causal_mask_tensors": len(ignored),
+        "mapped_source_tensor_hashes": tensor_hashes,
+    }
+
+
 def _tokenizer_files_preserved(source_dir: Path, output_dir: Path) -> bool:
     for name in ("vocab.json", "merges.txt"):
         src = source_dir / name
@@ -674,29 +803,39 @@ def save_checkpoint(
     config: KSAMCV1Config,
     output_dir: Path,
     mapping_report: Dict,
+    *,
+    step: int = 0,
+    metrics: Optional[Dict] = None,
+    conversion_extra: Optional[Dict] = None,
 ) -> Path:
+    """Atomically save converted weights in safetensors format."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_path = output_dir / "model.pt"
-    tmp_path = output_dir / "model.pt.tmp"
-    checkpoint = {
+    checkpoint_path = output_dir / SAFETENSORS_NAME
+    conversion = {
+        "source_repo": SOURCE_REPO,
+        "target_unique_blocks": config.num_unique_blocks,
+        "target_effective_depth": config.effective_depth,
+        "mapped_source_tensors": mapping_report.get("mapped_source_tensors"),
+    }
+    if conversion_extra:
+        conversion.update(conversion_extra)
+    metadata = {
         "format": "ks_amc_v1_loopmoe",
         "identity": {
             "full_name": FULL_MODEL_NAME,
             "ai_name": AI_NAME,
         },
-        "model": model.state_dict(),
         "model_config": config.to_dict(),
-        "step": 0,
-        "metrics": {"converted_from": SOURCE_REPO},
-        "conversion": {
-            "source_repo": SOURCE_REPO,
-            "target_unique_blocks": config.num_unique_blocks,
-            "target_effective_depth": config.effective_depth,
-            "mapped_source_tensors": mapping_report.get("mapped_source_tensors"),
-        },
+        "step": int(step),
+        "metrics": metrics or {"converted_from": SOURCE_REPO},
+        "conversion": conversion,
     }
-    torch.save(checkpoint, tmp_path)
-    tmp_path.replace(checkpoint_path)
+    save_model_safetensors(
+        model,
+        checkpoint_path,
+        metadata=metadata,
+        metadata_path=output_dir / "checkpoint_meta.json",
+    )
     return checkpoint_path
 
 
@@ -706,9 +845,23 @@ def run_inference_tests(
     prompts: List[str],
     max_new_tokens: int = 48,
     seed: int = 42,
+    load_info: Optional[Dict] = None,
 ) -> List[Dict]:
     torch.manual_seed(seed)
     model, config, ckpt = load_checkpoint(str(checkpoint_path), device="cpu")
+    if load_info is not None:
+        load_report = ckpt.get("load_report", {})
+        load_info.update({
+            "checkpoint_format": ckpt.get("checkpoint_format"),
+            "tensors_loaded": load_report.get("tensors_loaded"),
+            "bytes_loaded": load_report.get("bytes_loaded"),
+            "loading": load_report.get("loading"),
+            "layer_groups": [
+                {"name": group["name"], "tensors": group["tensors"], "bytes": group["bytes"]}
+                for group in load_report.get("layer_groups", [])
+            ],
+            "identity": ckpt.get("identity", {}),
+        })
     tokenizer, eos_id = load_tokenizer(str(tokenizer_dir))
 
     results = []
