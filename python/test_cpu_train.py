@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CPU training test for KS LoopMoE.
+CPU training test for KS AMC V1 Looping Flash.
 Creates synthetic data and runs a few training steps to verify everything works.
 """
 
@@ -180,7 +180,7 @@ def test_dataloader():
         create_synthetic_data(val_dir, num_shards=1, sequences_per_shard=20, seq_len=128, vocab_size=1000)
         
         # Create dataset
-        dataset = LoopMoEDataset(
+        dataset = KSAMCV1Dataset(
             data_dir=tmpdir,
             sequence_length=128,
             rank=0,
