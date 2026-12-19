@@ -3,10 +3,10 @@
 use crate::packing::{PackedSequence, create_attention_mask, create_doc_index};
 use crate::config::ShardingConfig;
 use anyhow::Result;
-use byteorder::{LittleEndian, WriteBytesExt};
+use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use memmap2::MmapOptions;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -19,7 +19,7 @@ use tracing::{info, warn};
 const MAGIC: &[u8; 8] = b"KSLOOPMOE";
 const VERSION: u32 = 1;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ShardWriter {
     file: BufWriter<File>,
     mmap: Option<memmap2::MmapMut>,
