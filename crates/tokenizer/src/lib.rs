@@ -68,49 +68,6 @@ impl LoopMoETokenizer {
     pub fn id_to_token(&self, id: u32) -> Option<String> {
         self.tokenizer.id_to_token(id)
     }
-    
-    pub fn train_from_iterator(
-        texts: impl Iterator<Item = String>,
-        vocab_size: usize,
-        output_path: &str,
-    ) -> Result<()> {
-        use tokenizers::models::bpe::BPE;
-        use tokenizers::tokenizer::Tokenizer as TkTokenizer;
-        use tokenizers::pre_tokenizers::byte_level::ByteLevel;
-        use tokenizers::trainers::bpe::BpeTrainer;
-        use tokenizers::normalizers::nfc::NFC;
-        use tokenizers::normalizers::Sequence as NormalizerSequence;
-        use tokenizers::pre_tokenizers::PreTokenizerWrapper;
-        
-        let bpe = BPE::default();
-        let mut tokenizer = TkTokenizer::new(bpe);
-        
-        let normalizer = NormalizerSequence::new(vec![Box::new(NFC)]);
-        tokenizer.with_normalizer(normalizer);
-        
-        let pre_tokenizer = ByteLevel::default();
-        tokenizer.with_pre_tokenizer(PreTokenizerWrapper::ByteLevel(pre_tokenizer));
-        
-        let mut trainer = BpeTrainer::builder()
-            .vocab_size(vocab_size)
-            .min_frequency(2)
-            .show_progress(true)
-            .special_tokens(vec![
-                "<|bos|>".into(),
-                "<|eos|>".into(),
-                "<|pad|>".into(),
-                "<|unk|>".into(),
-                "<|mask|>".into(),
-            ])
-            .build();
-        
-        // Convert iterator to vector for training
-        let text_vec: Vec<String> = texts.collect();
-        tokenizer.train(text_vec.into_iter(), &mut trainer)?;
-        tokenizer.save(output_path, false).map_err(|e| anyhow::anyhow!("{}", e))?;
-        
-        Ok(())
-    }
 }
 
 #[cfg(test)]

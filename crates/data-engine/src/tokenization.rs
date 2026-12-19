@@ -26,9 +26,9 @@ pub fn tokenize(documents: Vec<LanguageIdentifiedDocument>, engine_config: &crat
     let tokenizer = Tokenizer::from_file(&engine_config.tokenizer_path)
         .map_err(|e| anyhow::anyhow!("Failed to load tokenizer: {}", e))?;
     
-    let bos_token_id = tokenizer.token_to_id(&engine_config.tokenizer.bos_token)
+    let bos_token_id = tokenizer.token_to_id("<|bos|>")
         .ok_or_else(|| anyhow::anyhow!("BOS token not found in tokenizer"))? as u32;
-    let eos_token_id = tokenizer.token_to_id(&engine_config.tokenizer.eos_token)
+    let eos_token_id = tokenizer.token_to_id("<|eos|>")
         .ok_or_else(|| anyhow::anyhow!("EOS token not found in tokenizer"))? as u32;
     
     let tokenized: Vec<TokenizedDocument> = documents
