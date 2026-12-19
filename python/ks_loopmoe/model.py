@@ -544,7 +544,7 @@ class KSAMCV1Model(nn.Module):
             torch.nn.init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
         elif isinstance(module, (RMSNorm, nn.LayerNorm)):
             torch.nn.init.ones_(module.weight)
-            if module.bias is not None:
+            if getattr(module, "bias", None) is not None:
                 torch.nn.init.zeros_(module.bias)
     
     def forward(
