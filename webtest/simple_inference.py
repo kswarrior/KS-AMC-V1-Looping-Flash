@@ -172,15 +172,22 @@ class InferenceServer:
         top_k = top_k or self.top_k
         top_p = top_p or self.top_p
         
+        print(f"DEBUG generate: prompt={prompt[:50]}...")
+        
         # Encode prompt
         input_ids = self.tokenizer.encode(prompt)
+        print(f"DEBUG generate: input_ids={input_ids[:10]}...")
         input_ids = torch.tensor([input_ids], device=self.device, dtype=torch.long)
+        print(f"DEBUG generate: input_ids tensor shape={input_ids.shape}")
         
         generated = input_ids
         
-        for _ in range(max_new_tokens or self.max_new_tokens):
+        for step in range(max_new_tokens or self.max_new_tokens):
+            print(f"DEBUG generate: step={step}, generated shape={generated.shape}")
             outputs = self.model(generated)
+            print(f"DEBUG generate: outputs type={type(outputs)}")
             logits = outputs.logits[:, -1, :] / (temperature or self.temperature)
+            print(f"DEBUG generate: logits shape={logits.shape}")
             
             # Top-k filtering
             top_k = top_k or self.top_k
@@ -207,7 +214,9 @@ class InferenceServer:
             
             probs = F.softmax(logits, dim=-1)
             next_token = torch.multinomial(probs, num_samples=1)
+            print(f"DEBUG generate: next_token={next_token}")
             generated = torch.cat([generated, next_token], dim=1)
+            print(f"DEBUG generate: after cat, generated shape={generated.shape}")
             
             # Stop on EOS
             if next_token.item() == self.tokenizer.eos_id:
@@ -215,7 +224,10 @@ class InferenceServer:
         
         # Decode only new tokens
         new_tokens = generated[0, input_ids.size(1):].tolist()
-        return self.tokenizer.decode(new_tokens)
+        print(f"DEBUG generate: new_tokens={new_tokens[:10]}...")
+        decoded = self.tokenizer.decode(new_tokens)
+        print(f"DEBUG generate: decoded={decoded[:50]}...")
+        return decoded
 
 
 class InferenceHandler(BaseHTTPRequestHandler):
