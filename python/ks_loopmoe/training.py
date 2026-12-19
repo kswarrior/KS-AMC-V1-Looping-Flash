@@ -447,6 +447,51 @@ def evaluate(
     }
 
 
+def _base_model(model: nn.Module) -> nn.Module:
+    return model.module if hasattr(model, "module") else model
+
+
+def _atomic_write_json_file(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, sort_keys=False)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def _model_config_dict(model: nn.Module) -> Optional[Dict[str, Any]]:
+    cfg = getattr(model, "config", None)
+    if cfg is None:
+        return None
+    return cfg.to_dict() if hasattr(cfg, "to_dict") else dict(cfg)
+
+
+def _parse_model_step(path: Path) -> int:
+    match = re.search(r"model_step_(\d+)\.safetensors$", path.name)
+    return int(match.group(1)) if match else -1
+
+
+def _step_paths(checkpoint_dir: Path, step: int) -> Tuple[Path, Path, Path, Path]:
+    ckpt_dir = Path(checkpoint_dir)
+    model_path = ckpt_dir / f"model_step_{step:08d}.safetensors"
+    state_path = ckpt_dir / f"optimizer_step_{step:08d}.safetensors"
+    json_path = ckpt_dir / f"training_state_step_{step:08d}.json"
+    latest_path = ckpt_dir / "latest.json"
+    return model_path, state_path, json_path, latest_path
+
+
+def _symlink_latest(link_path: Path, target_name: str) -> None:
+    try:
+        if link_path.is_symlink() or link_path.exists():
+            link_path.unlink()
+        link_path.symlink_to(target_name)
+    except OSError:
+        # Symlinks are a convenience; latest.json remains the source of truth.
+        pass
+
+
 def save_checkpoint(
     model: KSAMCV1Model,
     optimizer: torch.optim.Optimizer,
@@ -456,76 +501,278 @@ def save_checkpoint(
     metrics: Dict[str, float],
     checkpoint_dir: Path,
 ) -> Path:
-    """Save training checkpoint."""
+    """Save a training checkpoint in safetensors with atomic recovery metadata.
+
+    Files written:
+      - ``model_step_XXXXXXXX.safetensors`` (model weights + embedded metadata)
+      - ``optimizer_step_XXXXXXXX.safetensors`` (optimizer/scaler/RNG tensors)
+      - ``training_state_step_XXXXXXXX.json`` (JSON skeleton + step/metrics)
+      - ``latest.json`` (atomic pointer to the newest complete checkpoint)
+    """
+    checkpoint_dir = Path(checkpoint_dir)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Save model state
-    model_path = checkpoint_dir / f"model_step_{step:08d}.pt"
-    torch.save({
-        "model": model.state_dict(),
-        "config": asdict(config),
-        "step": step,
+    base_model = _base_model(model)
+    model_path, state_path, state_json_path, latest_path = _step_paths(checkpoint_dir, step)
+
+    metadata = {
+        "format": "ks_amc_v1_loopmoe",
+        "identity": {
+            "full_name": "KS AMC V1 Looping Flash",
+            "ai_name": "KS AMC Flash",
+        },
+        "step": int(step),
         "metrics": metrics,
-    }, model_path)
-    
-    # Save optimizer state
-    optim_path = checkpoint_dir / f"optimizer_step_{step:08d}.pt"
-    torch.save({
-        "optimizer": optimizer.state_dict(),
-        "scaler": scaler.state_dict() if scaler else None,
-        "step": step,
-    }, optim_path)
-    
-    # Save latest symlink
-    latest_model = checkpoint_dir / "model_latest.pt"
-    latest_optim = checkpoint_dir / "optimizer_latest.pt"
-    try:
-        latest_model.unlink()
-    except FileNotFoundError:
-        pass
-    latest_model.symlink_to(model_path.name)
-    try:
-        latest_optim.unlink()
-    except FileNotFoundError:
-        pass
-    latest_optim.symlink_to(optim_path.name)
-    
-    # Clean old checkpoints
-    checkpoints = sorted(checkpoint_dir.glob("model_step_*.pt"))
-    while len(checkpoints) > config.keep_last_n:
-        old = checkpoints.pop(0)
-        old.unlink()
-        optim_old = checkpoint_dir / old.name.replace("model_", "optimizer_")
-        if optim_old.exists():
-            optim_old.unlink()
-    
+        "model_config": _model_config_dict(base_model),
+        "training_config": asdict(config),
+    }
+    save_model_safetensors(base_model, model_path, metadata=metadata)
+    model_sha256 = compute_file_sha256(model_path)
+
+    state_object = {
+        "optimizer": optimizer.state_dict() if optimizer is not None else None,
+        "scaler": scaler.state_dict() if scaler is not None else None,
+        "rng_torch": torch.get_rng_state(),
+    }
+    skeleton = pack_state_to_safetensors(state_object, state_path)
+    state_record = {
+        "format": "ks_amc_v1_training_state",
+        "step": int(step),
+        "metrics": metrics,
+        "model_config": _model_config_dict(base_model),
+        "training_config": asdict(config),
+        "model_file": model_path.name,
+        "state_file": state_path.name,
+        "model_sha256": model_sha256,
+        "model_size_bytes": model_path.stat().st_size,
+        "state_size_bytes": state_path.stat().st_size,
+        "state_skeleton": skeleton,
+    }
+    _atomic_write_json_file(state_json_path, state_record)
+
+    # Publish latest.json only after both data files and state JSON exist.
+    latest_record = {
+        "step": int(step),
+        "model_file": model_path.name,
+        "state_file": state_path.name,
+        "state_json": state_json_path.name,
+        "model_sha256": model_sha256,
+        "metrics": metrics,
+    }
+    _atomic_write_json_file(latest_path, latest_record)
+    _symlink_latest(checkpoint_dir / "model_latest.safetensors", model_path.name)
+    _symlink_latest(checkpoint_dir / "optimizer_latest.safetensors", state_path.name)
+
+    # Keep only the newest keep_last_n complete checkpoints.
+    checkpoints = sorted(
+        checkpoint_dir.glob("model_step_*.safetensors"),
+        key=_parse_model_step,
+    )
+    keep = max(int(getattr(config, "keep_last_n", 3)), 1)
+    while len(checkpoints) > keep:
+        old_model = checkpoints.pop(0)
+        old_step = _parse_model_step(old_model)
+        if old_step == int(step):
+            continue
+        old_model_path, old_state_path, old_json_path, _ = _step_paths(checkpoint_dir, old_step)
+        for p in (old_state_path, old_json_path, old_model_path):
+            try:
+                p.unlink()
+            except FileNotFoundError:
+                pass
     return model_path
 
 
+def _load_candidate(
+    model_path: Path,
+    *,
+    verify_checksum: bool = True,
+) -> Dict[str, Any]:
+    model_path = Path(model_path)
+    if not model_path.exists():
+        raise FileNotFoundError(f"Model checkpoint file not found: {model_path}")
+    checkpoint_dir = model_path.parent
+    step = _parse_model_step(model_path)
+    if step < 0:
+        raise ValueError(f"Unrecognised model checkpoint filename: {model_path}")
+    state_json_path = checkpoint_dir / f"training_state_step_{step:08d}.json"
+    state_path = checkpoint_dir / f"optimizer_step_{step:08d}.safetensors"
+    if not state_json_path.exists():
+        raise FileNotFoundError(f"Missing training state JSON: {state_json_path}")
+    with open(state_json_path, "r", encoding="utf-8") as fh:
+        payload = json.load(fh)
+    declared_model = payload.get("model_file")
+    if declared_model and (checkpoint_dir / declared_model).exists():
+        model_path = checkpoint_dir / declared_model
+    declared_state = payload.get("state_file")
+    if declared_state and (checkpoint_dir / declared_state).exists():
+        state_path = checkpoint_dir / declared_state
+    if not state_path.exists():
+        raise FileNotFoundError(f"Missing optimizer state safetensors: {state_path}")
+    expected_size = payload.get("model_size_bytes")
+    if expected_size is not None and model_path.stat().st_size != int(expected_size):
+        raise ValueError(
+            f"Incomplete checkpoint {model_path}: size {model_path.stat().st_size} != {expected_size}"
+        )
+    expected_sha = payload.get("model_sha256")
+    if verify_checksum and expected_sha:
+        actual_sha = compute_file_sha256(model_path)
+        if actual_sha != expected_sha:
+            raise ValueError(
+                f"Corrupt checkpoint {model_path}: SHA-256 {actual_sha} != {expected_sha}"
+            )
+    # Verify safetensors headers are readable without loading much data.
+    from safetensors import safe_open
+
+    with safe_open(str(model_path), framework="pt", device="cpu") as f:
+        keys = list(f.keys())
+        if not keys:
+            raise ValueError(f"Empty model safetensors file: {model_path}")
+    with safe_open(str(state_path), framework="pt", device="cpu") as f:
+        _ = list(f.keys())
+    return {
+        "step": step,
+        "model_path": str(model_path),
+        "state_path": str(state_path),
+        "state_json_path": str(state_json_path),
+        "payload": payload,
+    }
+
+
+def find_latest_valid_checkpoint(
+    checkpoint_dir: str | Path,
+    *,
+    verify_checksum: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Find the newest recoverable training checkpoint.
+
+    If ``latest.json`` points at a missing/corrupt checkpoint, this falls back
+    to scanning ``model_step_*.safetensors`` from newest to oldest and returns
+    the first candidate whose metadata, checksum, and headers validate.
+    """
+    directory = Path(checkpoint_dir)
+    if not directory.exists():
+        return None
+    errors: List[str] = []
+    latest_path = directory / "latest.json"
+    if latest_path.exists():
+        try:
+            with open(latest_path, "r", encoding="utf-8") as fh:
+                latest = json.load(fh)
+            model_file = latest.get("model_file")
+            if model_file:
+                candidate = _load_candidate(directory / model_file, verify_checksum=verify_checksum)
+                return candidate
+            raise ValueError("latest.json missing model_file")
+        except Exception as exc:
+            errors.append(f"latest.json invalid: {exc}")
+
+    candidates = sorted(
+        directory.glob("model_step_*.safetensors"),
+        key=_parse_model_step,
+        reverse=True,
+    )
+    for candidate_path in candidates:
+        try:
+            candidate = _load_candidate(candidate_path, verify_checksum=verify_checksum)
+            if errors:
+                candidate["recovery_notes"] = errors
+            return candidate
+        except Exception as exc:
+            errors.append(f"{candidate_path.name}: {exc}")
+    return None
+
+
+def _resolve_training_checkpoint(
+    checkpoint_path: Any,
+    *,
+    verify_checksum: bool = True,
+) -> Dict[str, Any]:
+    if isinstance(checkpoint_path, dict):
+        return checkpoint_path
+    path = Path(checkpoint_path)
+    if not path.exists() and not path.is_symlink():
+        raise FileNotFoundError(f"Checkpoint not found: {path}")
+    if path.is_dir():
+        candidate = find_latest_valid_checkpoint(path, verify_checksum=verify_checksum)
+        if candidate is None:
+            raise FileNotFoundError(f"No valid training checkpoints found in {path}")
+        return candidate
+    if path.name == "latest.json":
+        with open(path, "r", encoding="utf-8") as fh:
+            latest = json.load(fh)
+        return _load_candidate(path.parent / latest["model_file"], verify_checksum=verify_checksum)
+    if path.name.startswith("training_state_step_") and path.suffix == ".json":
+        with open(path, "r", encoding="utf-8") as fh:
+            payload = json.load(fh)
+        return _load_candidate(
+            path.parent / payload["model_file"], verify_checksum=verify_checksum
+        )
+    if path.suffix == ".safetensors":
+        return _load_candidate(path, verify_checksum=verify_checksum)
+    if path.suffix == ".pt":
+        return {"legacy_pt": str(path), "step": -1, "payload": {}}
+    raise ValueError(f"Unsupported training checkpoint path: {path}")
+
+
 def load_checkpoint(
-    checkpoint_path: Path,
+    checkpoint_path: Any,
     model: KSAMCV1Model,
     optimizer: Optional[torch.optim.Optimizer] = None,
     scaler: Optional[GradScaler] = None,
     device: Optional[torch.device] = None,
 ) -> Tuple[int, Dict[str, float]]:
-    """Load training checkpoint."""
+    """Load a training checkpoint (safetensors or legacy .pt) into model/optimizer."""
     if device is None:
         device = torch.device("cpu")
-    
-    checkpoint = torch.load(checkpoint_path, map_location=device)
-    model.load_state_dict(checkpoint["model"])
-    
-    step = checkpoint.get("step", 0)
-    metrics = checkpoint.get("metrics", {})
-    
-    if optimizer and "optimizer" in checkpoint:
-        optimizer.load_state_dict(checkpoint["optimizer"])
-    
-    if scaler and checkpoint.get("scaler"):
-        scaler.load_state_dict(checkpoint["scaler"])
-    
+    candidate = _resolve_training_checkpoint(checkpoint_path)
+
+    if candidate.get("legacy_pt"):
+        checkpoint = torch.load(candidate["legacy_pt"], map_location=device, weights_only=False)
+        model.load_state_dict(checkpoint["model"])
+        if optimizer is not None and "optimizer" in checkpoint:
+            optimizer.load_state_dict(checkpoint["optimizer"])
+        if scaler is not None and checkpoint.get("scaler"):
+            scaler.load_state_dict(checkpoint["scaler"])
+        return int(checkpoint.get("step", 0)), checkpoint.get("metrics", {})
+
+    base_model = _base_model(model)
+    load_report = load_model_state_safetensors(
+        base_model,
+        candidate["model_path"],
+        verify_keys=True,
+    )
+    payload = candidate["payload"]
+    state_object = unpack_state_from_safetensors(
+        candidate["state_path"],
+        payload["state_skeleton"],
+    )
+    if optimizer is not None and state_object.get("optimizer") is not None:
+        optimizer.load_state_dict(state_object["optimizer"])
+    if scaler is not None and state_object.get("scaler"):
+        scaler.load_state_dict(state_object["scaler"])
+    if device.type == "cpu" and state_object.get("rng_torch") is not None:
+        try:
+            torch.set_rng_state(state_object["rng_torch"].to(torch.uint8))
+        except Exception:
+            pass
+    step = int(payload.get("step", candidate.get("step", 0)))
+    metrics = payload.get("metrics", {})
     return step, metrics
+
+
+def stage_for_step(config: TrainingConfig, step: int) -> str:
+    """Resolve the active training stage for a given completed step."""
+    schedule = getattr(config, "stage_schedule", None)
+    if not schedule:
+        return config.stage
+    ordered = sorted(
+        ((stage, int(end_step)) for stage, end_step in schedule.items()),
+        key=lambda item: item[1],
+    )
+    for stage, end_step in ordered:
+        if step < end_step:
+            return stage
+    return "full"
 
 
 def train(
@@ -536,91 +783,225 @@ def train(
     device: torch.device,
     rank: int = 0,
 ) -> None:
-    """Main training loop."""
-    
-    # Setup
-    optimizer = create_optimizer(model, config)
-    scaler = GradScaler() if config.mixed_precision == "fp16" else None
-    
-    # Resume if needed
-    start_step = 0
-    if config.resume_from:
-        start_step, _ = load_checkpoint(
-            Path(config.resume_from),
-            model,
-            optimizer,
-            scaler,
-            device,
+    """Main training loop with staged freezing and automatic recovery."""
+    if getattr(config, "num_threads", 0):
+        try:
+            configure_cpu_threads(config.num_threads)
+        except Exception:
+            pass
+
+    base_model = _base_model(model)
+    if config.gradient_checkpointing is not None:
+        base_model.gradient_checkpointing = bool(config.gradient_checkpointing)
+
+    if getattr(config, "lora_rank", 0) and not any(
+        "lora_A" in name for name, _ in base_model.named_parameters()
+    ):
+        lora_report = inject_lora(
+            base_model,
+            rank=config.lora_rank,
+            alpha=config.lora_alpha,
         )
-        print(f"Resumed from step {start_step}")
-    
+        if rank == 0:
+            print(
+                f"LoRA enabled: rank={config.lora_rank}, "
+                f"{lora_report['replaced_linear_count']} modules, "
+                f"{lora_report['lora_parameters'] / 1e6:.3f}M trainable adapter params"
+            )
+
+    include_frozen = bool(config.stage_schedule)
+    current_stage = stage_for_step(config, 0)
+    stage_report = configure_trainable_parameters(base_model, current_stage)
+    if rank == 0:
+        print(
+            f"Training stage: {current_stage} | trainable "
+            f"{stage_report['trainable_parameters'] / 1e6:.3f}M / "
+            f"{stage_report['total_parameters'] / 1e6:.3f}M "
+            f"({stage_report['trainable_percent']:.3f}%)"
+        )
+
+    optimizer = create_optimizer(base_model, config, include_frozen=include_frozen)
+    scaler = GradScaler() if config.mixed_precision == "fp16" else None
+
+    # Resume explicitly or automatically from the newest valid checkpoint.
+    start_step = 0
+    resume_source: Any = None
+    if config.resume_from:
+        resume_source = config.resume_from
+    elif getattr(config, "auto_resume", True):
+        candidate = find_latest_valid_checkpoint(
+            Path(config.checkpoint_dir), verify_checksum=True
+        )
+        if candidate is not None:
+            resume_source = candidate
+            if rank == 0:
+                print(
+                    f"Auto-recovery: found checkpoint at step {candidate['step']} "
+                    f"({candidate['model_path']})"
+                )
+                for note in candidate.get("recovery_notes", []):
+                    print(f"  skipped invalid checkpoint: {note}")
+    if resume_source is not None:
+        start_step, _ = load_checkpoint(
+            resume_source, base_model, optimizer, scaler, device
+        )
+        if rank == 0:
+            print(f"Resumed from step {start_step}")
+        desired_stage = stage_for_step(config, start_step)
+        if desired_stage != current_stage:
+            configure_trainable_parameters(base_model, desired_stage)
+            current_stage = desired_stage
+
     # Wrap with DDP if distributed
     if dist.is_initialized():
         model = DDP(model, device_ids=[rank] if device.type == "cuda" else None)
-    
+
     model.train()
-    
-    # Training loop
+
     step = start_step
     accumulation_step = 0
     epoch = 0
-    
+    metrics: Dict[str, float] = {}
+    has_new_work = False
+    last_saved_step = start_step if resume_source is not None else None
+
+    old_handlers: Dict[int, Any] = {}
+    if config.save_on_interrupt and rank == 0:
+        def _handle_signal(signum, frame):
+            raise KeyboardInterrupt
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                old_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _handle_signal)
+            except (ValueError, OSError):
+                pass
+
     print(f"Starting training from step {step}")
     print(f"Effective batch size: {config.effective_batch_size}")
     print(f"Tokens per step: {config.tokens_per_step:,}")
-    
-    while step < config.max_steps:
-        epoch += 1
-        
-        for batch in train_loader:
-            if step >= config.max_steps:
-                break
-            
-            t0 = time.time()
-            metrics = train_step(model, batch, optimizer, scaler, config, step, device, accumulation_step)
-            dt = time.time() - t0
-            
-            accumulation_step += 1
-            
-            # Only step on accumulation boundary
-            if accumulation_step % config.gradient_accumulation_steps == 0:
-                step += 1
-                
-                # Logging
-                if step % config.log_every == 0 and rank == 0:
-                    tokens_per_sec = config.tokens_per_step / dt
-                    print(
-                        f"step {step:7d}/{config.max_steps} | "
-                        f"loss: {metrics['loss']:.4f} | "
-                        f"lr: {metrics.get('lr', 0):.2e} | "
-                        f"dt: {dt*1000:.1f}ms | "
-                        f"tok/s: {tokens_per_sec:,.0f}"
+
+    try:
+        while step < config.max_steps:
+            epoch += 1
+            for batch in train_loader:
+                if step >= config.max_steps:
+                    break
+
+                desired_stage = stage_for_step(config, step)
+                if desired_stage != current_stage:
+                    stage_report = configure_trainable_parameters(
+                        base_model, desired_stage
                     )
-                
-                # Evaluation
-                if step % config.eval_every == 0 and rank == 0:
-                    eval_metrics = evaluate(model, val_loader, config, device, config.eval_steps)
-                    print(
-                        f"  eval: loss={eval_metrics['val_loss']:.4f} "
-                        f"ppl={eval_metrics['val_ppl']:.2f} "
-                        f"aux={eval_metrics['val_aux_loss']:.6f}"
-                    )
-                
-                # Checkpoint
-                if step % config.save_every == 0 and rank == 0:
-                    ckpt_dir = Path(config.checkpoint_dir)
-                    save_checkpoint(model, optimizer, scaler, step, config, metrics, ckpt_dir)
-                    print(f"  Saved checkpoint at step {step}")
-    
-    # Final checkpoint
-    if rank == 0:
-        ckpt_dir = Path(config.checkpoint_dir)
-        save_checkpoint(model, optimizer, scaler, step, config, metrics, ckpt_dir)
-        print(f"Training complete. Final checkpoint saved.")
-    
-    # Cleanup DDP
-    if dist.is_initialized():
-        dist.destroy_process_group()
+                    current_stage = desired_stage
+                    if rank == 0:
+                        print(
+                            f"Stage transition at step {step}: {desired_stage} | "
+                            f"trainable {stage_report['trainable_parameters'] / 1e6:.3f}M "
+                            f"({stage_report['trainable_percent']:.3f}%)"
+                        )
+
+                t0 = time.time()
+                metrics = train_step(
+                    model,
+                    batch,
+                    optimizer,
+                    scaler,
+                    config,
+                    step,
+                    device,
+                    accumulation_step,
+                )
+                dt = time.time() - t0
+                accumulation_step += 1
+
+                if accumulation_step % config.gradient_accumulation_steps == 0:
+                    step += 1
+                    has_new_work = True
+
+                    if step % config.log_every == 0 and rank == 0:
+                        tokens_per_sec = config.tokens_per_step / max(dt, 1e-9)
+                        print(
+                            f"step {step:7d}/{config.max_steps} | "
+                            f"stage: {current_stage} | "
+                            f"loss: {metrics['loss']:.4f} | "
+                            f"lr: {metrics.get('lr', 0):.2e} | "
+                            f"dt: {dt*1000:.1f}ms | "
+                            f"tok/s: {tokens_per_sec:,.0f}"
+                        )
+
+                    if step % config.eval_every == 0 and rank == 0 and val_loader is not None:
+                        eval_metrics = evaluate(
+                            model, val_loader, config, device, config.eval_steps
+                        )
+                        print(
+                            f"  eval: loss={eval_metrics['val_loss']:.4f} "
+                            f"ppl={eval_metrics['val_ppl']:.2f} "
+                            f"aux={eval_metrics['val_aux_loss']:.6f}"
+                        )
+
+                    if step % config.save_every == 0 and rank == 0:
+                        ckpt_dir = Path(config.checkpoint_dir)
+                        save_checkpoint(model, optimizer, scaler, step, config, metrics, ckpt_dir)
+                        last_saved_step = step
+                        print(f"  Saved safetensors checkpoint at step {step}")
+
+        if rank == 0 and (has_new_work or last_saved_step is None):
+            ckpt_dir = Path(config.checkpoint_dir)
+            save_checkpoint(model, optimizer, scaler, step, config, metrics, ckpt_dir)
+            last_saved_step = step
+            print("Training complete. Final safetensors checkpoint saved.")
+
+    except KeyboardInterrupt:
+        print("\nTraining interrupted; saving recovery checkpoint...", flush=True)
+        if (
+            rank == 0
+            and config.save_on_interrupt
+            and has_new_work
+            and last_saved_step != step
+        ):
+            try:
+                save_checkpoint(
+                    model,
+                    optimizer,
+                    scaler,
+                    step,
+                    config,
+                    metrics,
+                    Path(config.checkpoint_dir),
+                )
+                print(f"Recovery checkpoint saved at step {step}", flush=True)
+            except Exception as exc:
+                print(f"Failed to save recovery checkpoint: {exc}", flush=True)
+    except BaseException:
+        if (
+            rank == 0
+            and config.save_on_interrupt
+            and has_new_work
+            and last_saved_step != step
+        ):
+            try:
+                save_checkpoint(
+                    model,
+                    optimizer,
+                    scaler,
+                    step,
+                    config,
+                    metrics,
+                    Path(config.checkpoint_dir),
+                )
+                print(f"Emergency checkpoint saved at step {step}", flush=True)
+            except Exception as exc:
+                print(f"Failed to save emergency checkpoint: {exc}", flush=True)
+        raise
+    finally:
+        for sig, handler in old_handlers.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+        if dist.is_initialized():
+            dist.destroy_process_group()
 
 
 if __name__ == "__main__":
