@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-KS LoopMoE Training Script
+KS AMC V1 Looping Flash Training Script
 
 Usage:
     python train.py --config configs/small.yaml
