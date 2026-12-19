@@ -360,7 +360,6 @@ def worker_galore(args) -> dict:
         opt_adam.step()
     t_adam = time.time() - t0
     adam_bytes = optimizer_state_nbytes(opt_adam)
-    adam_update_max = float((p_adam.detach() - torch.randn(1)).abs().max().item())  # finite check below
 
     p_galore = torch.nn.Parameter(torch.randn(shape))
     opt_galore = GaLoreAdamW(
