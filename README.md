@@ -1,6 +1,6 @@
-# KS LoopMoE
+# KS AMC V1 Looping Flash
 
-**KS LoopMoE** is a from-scratch implementation of a **Looped Mixture-of-Experts (MoE) Transformer** specialized for code generation. It features a recurrent architecture where a set of Transformer blocks are shared across multiple iterations, enabling deeper effective models with fewer unique parameters.
+**KS AMC V1 Looping Flash** is a from-scratch implementation of a **Looped Mixture-of-Experts (MoE) Transformer** specialized for code generation. It features a recurrent architecture where a set of Transformer blocks are shared across multiple iterations, enabling deeper effective models with fewer unique parameters.
 
 ## Architecture
 
