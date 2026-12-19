@@ -40,7 +40,7 @@ pub fn tokenize(documents: Vec<LanguageIdentifiedDocument>, engine_config: &crat
     let tokenized: Vec<TokenizedDocument> = documents
         .into_par_iter()
         .filter_map(|doc| {
-            match tokenize_document(doc, &tokenizer, bos_token_id, eos_token_id) {
+            match tokenize_document(doc, &tokenizer, bos_token_id, eos_token_id, engine_config.vocab_size) {
                 Ok(t) => Some(t),
                 Err(e) => {
                     tracing::warn!("Tokenization failed: {}", e);
@@ -61,6 +61,7 @@ fn tokenize_document(
     tokenizer: &Tokenizer,
     bos_token_id: u32,
     eos_token_id: u32,
+    vocab_size: usize,
 ) -> Result<TokenizedDocument> {
     let encoding = tokenizer.encode(doc.content.clone(), true)
         .map_err(|e| anyhow::anyhow!("Encoding failed: {}", e))?;
@@ -75,8 +76,8 @@ fn tokenize_document(
     
     // Verify vocab size
     for &token in &tokens {
-        if token >= 32768 {
-            return Err(anyhow::anyhow!("Token {} exceeds vocab size", token));
+        if token as usize >= vocab_size {
+            return Err(anyhow::anyhow!("Token {} exceeds vocab size {}", token, vocab_size));
         }
     }
     
