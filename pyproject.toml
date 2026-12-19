@@ -1,11 +1,11 @@
 [project]
-name = "ks-loopmoe"
+name = "ks-amc-v1-looping-flash"
 version = "0.1.0"
-description = "KS LoopMoE: Looped Mixture-of-Experts Language Model"
+description = "KS AMC V1 Looping Flash: Looped Mixture-of-Experts Language Model"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
-authors = [{name = "KS LoopMoE Team"}]
+authors = [{name = "KS AMC V1 Looping Flash Team"}]
 dependencies = [
     "torch>=2.9.0",
     "numpy>=1.26.0",

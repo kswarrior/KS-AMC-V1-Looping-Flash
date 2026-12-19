@@ -1,5 +1,5 @@
 """
-KS LoopMoE: Looped Mixture-of-Experts Language Model
+KS AMC V1 Looping Flash: Looped Mixture-of-Experts Language Model
 """
 
 from .config import LoopMoEConfig
