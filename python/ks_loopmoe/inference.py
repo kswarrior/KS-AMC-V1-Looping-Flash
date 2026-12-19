@@ -6,6 +6,13 @@ from typing import Dict, Optional, Tuple
 import torch
 from tokenizers import Tokenizer
 
+from .checkpoint import (
+    SAFETENSORS_NAME,
+    load_safetensors_model,
+    read_safetensors_metadata,
+    resolve_checkpoint_path,
+    verify_checkpoint_integrity,
+)
 from .config import KSAMCV1Config
 from .model import KSAMCV1Model, create_model
 
@@ -16,12 +23,56 @@ AI_NAME = "KS AMC Flash"
 def load_checkpoint(
     checkpoint_path: str,
     device: str = "cpu",
+    *,
+    verify_integrity: bool = False,
+    progress_callback=None,
 ) -> Tuple[KSAMCV1Model, KSAMCV1Config, Dict]:
-    """Load a KS AMC V1 checkpoint (.pt) for inference/training."""
-    path = Path(checkpoint_path)
-    if not path.exists():
-        raise FileNotFoundError(f"Checkpoint not found: {path}")
+    """Load a KS AMC V1 checkpoint for inference/training.
 
+    Supports both the new memory-mapped safetensors format
+    (``model.safetensors`` / checkpoint directory) and legacy ``.pt`` files.
+    For safetensors, parameters are copied tensor-by-tensor from the mmap
+    without building a full Python state dict.
+    """
+    path = resolve_checkpoint_path(checkpoint_path)
+
+    if path.suffix == ".safetensors":
+        if verify_integrity:
+            verify_result = verify_checkpoint_integrity(path, raise_on_error=True)
+        meta = read_safetensors_metadata(path)
+        config_dict = meta.get("model_config") or meta.get("config")
+        if config_dict is None:
+            # Fall back to config.json next to the weights.
+            config_path = path.parent / "config.json"
+            if config_path.exists():
+                import json
+
+                with open(config_path, "r", encoding="utf-8") as fh:
+                    config_dict = json.load(fh)
+        if config_dict is None:
+            raise ValueError(f"Checkpoint has no model_config metadata: {path}")
+        config = KSAMCV1Config(**config_dict)
+        model, load_report = load_safetensors_model(
+            path,
+            config,
+            device=device,
+            metadata=meta,
+            progress_callback=progress_callback,
+        )
+        ckpt = dict(meta)
+        ckpt["model_config"] = config_dict
+        ckpt["checkpoint_path"] = str(path)
+        ckpt["checkpoint_format"] = "safetensors"
+        ckpt["load_report"] = load_report
+        ckpt.setdefault(
+            "identity",
+            {"full_name": FULL_MODEL_NAME, "ai_name": AI_NAME},
+        )
+        if verify_integrity:
+            ckpt["integrity_verification"] = verify_result
+        return model, config, ckpt
+
+    # Legacy PyTorch pickle checkpoint (kept for existing TinyStories/tiny files).
     ckpt = torch.load(path, map_location=device, weights_only=False)
     config_dict = ckpt.get("model_config")
     if config_dict is None:
@@ -30,6 +81,8 @@ def load_checkpoint(
     model = create_model(config, device=torch.device(device))
     model.load_state_dict(ckpt["model"])
     model.eval()
+    ckpt["checkpoint_path"] = str(path)
+    ckpt["checkpoint_format"] = "pytorch_pickle"
     return model, config, ckpt
 
 
@@ -73,6 +126,7 @@ def generate_text(
     model.eval()
     try:
         import time
+
         start = time.time()
         output_ids = model.generate(
             input_ids,
