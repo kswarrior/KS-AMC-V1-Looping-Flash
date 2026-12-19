@@ -1,0 +1,55 @@
+[package]
+name = "ks-data-engine"
+description = "Dataset ingestion, cleaning, deduplication, and sharding for KS LoopMoE"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+tokio = { workspace = true, features = ["fs", "io-util", "process"] }
+rayon = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+clap = { workspace = true }
+bincode = { workspace = true }
+pyarrow = { workspace = true }
+arrow = { workspace = true }
+tokenizers = { workspace = true }
+regex = { workspace = true }
+walkdir = { workspace = true }
+ignore = { workspace = true }
+xxhash-rust = { workspace = true }
+twox-hash = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+probabilistic-collections = { workspace = true }
+simdutf8 = { workspace = true }
+memmap2 = { workspace = true }
+byteorder = { workspace = true }
+half = { workspace = true }
+num-traits = { workspace = true }
+parking_lot = { workspace = true }
+crossbeam = { workspace = true }
+dashmap = { workspace = true }
+indexmap = { workspace = true }
+smallvec = { workspace = true }
+arrayvec = { workspace = true }
+
+# For language detection
+whatlang = "0.15"
+tree-sitter = { version = "0.23", features = ["cli"] }
+tree-sitter-python = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-rust = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-cpp = "0.23"
+tree-sitter-c = "0.23"
+
+[features]
+default = []
