@@ -4,9 +4,9 @@ hidden_size: 768
 num_attention_heads: 12
 num_kv_heads: 12
 head_dim: 64
-num_prefix_blocks: 4
-num_recurrent_blocks: 4
-num_suffix_blocks: 4
+num_prefix_blocks: 5
+num_recurrent_blocks: 2
+num_suffix_blocks: 5
 num_recurrent_iterations: 2
 num_routed_experts: 4
 num_shared_experts: 1

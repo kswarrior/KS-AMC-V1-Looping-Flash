@@ -37,9 +37,9 @@ def main():
         "--config-out",
         default=str(ROOT / "configs" / "codeparrot_small_multi_loopmoe.yaml"),
     )
-    parser.add_argument("--prefix-blocks", type=int, default=4)
-    parser.add_argument("--recurrent-blocks", type=int, default=4)
-    parser.add_argument("--suffix-blocks", type=int, default=4)
+    parser.add_argument("--prefix-blocks", type=int, default=5)
+    parser.add_argument("--recurrent-blocks", type=int, default=2)
+    parser.add_argument("--suffix-blocks", type=int, default=5)
     parser.add_argument("--iterations", type=int, default=2)
     parser.add_argument("--num-routed-experts", type=int, default=4)
     parser.add_argument("--num-shared-experts", type=int, default=1)

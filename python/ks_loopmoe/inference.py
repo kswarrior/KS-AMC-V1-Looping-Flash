@@ -44,8 +44,6 @@ def load_tokenizer(tokenizer_path: str) -> Tuple[Tokenizer, Optional[int]]:
     tokenizer = Tokenizer.from_file(str(path))
     eos_id = tokenizer.token_to_id("<|endoftext|>")
     if eos_id is None:
-        eos_id = tokenizer.token_to_id("<|endoftext|>")
-    if eos_id is None:
         eos_id = tokenizer.token_to_id("</s>")
     return tokenizer, eos_id
 
