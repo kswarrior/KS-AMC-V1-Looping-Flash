@@ -45,7 +45,7 @@ pub struct ShardHeader {
 impl ShardHeader {
     pub fn new(sequence_length: usize, vocab_size: usize, num_shards: usize, shard_id: usize) -> Self {
         Self {
-            magic: *MAGIC,
+            magic: MAGIC,
             version: VERSION,
             num_sequences: 0,
             sequence_length: sequence_length as u32,
@@ -53,7 +53,7 @@ impl ShardHeader {
             num_shards: num_shards as u32,
             shard_id: shard_id as u32,
             flags: 0,
-            reserved: [0; 24],
+            reserved: [0; 23],
         }
     }
     
@@ -77,9 +77,9 @@ impl ShardHeader {
             return Err(anyhow::anyhow!("Header too small"));
         }
         let mut cursor = std::io::Cursor::new(bytes);
-        let mut magic = [0u8; 8];
+        let mut magic = [0u8; 9];
         cursor.read_exact(&mut magic)?;
-        if magic != *MAGIC {
+        if magic != MAGIC {
             return Err(anyhow::anyhow!("Invalid magic"));
         }
         let version = cursor.read_u32::<LittleEndian>()?;
@@ -89,7 +89,7 @@ impl ShardHeader {
         let num_shards = cursor.read_u32::<LittleEndian>()?;
         let shard_id = cursor.read_u32::<LittleEndian>()?;
         let flags = cursor.read_u32::<LittleEndian>()?;
-        let mut reserved = [0u8; 24];
+        let mut reserved = [0u8; 23];
         cursor.read_exact(&mut reserved)?;
         Ok(Self {
             magic,
