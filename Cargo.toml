@@ -28,7 +28,7 @@ arrow = { version = "53", features = ["compute", "parquet"] }
 tokenizers = { version = "0.19", features = ["serialization"] }
 regex = "1.10"
 walkdir = "2"
-ignore = "0.12"
+ignore = "0.4"
 xxhash-rust = { version = "0.8", features = ["std"] }
 twox-hash = "2.0"
 blake3 = "1.5"
