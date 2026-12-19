@@ -60,17 +60,25 @@ KS-AMC-V1-Looping-Flash/
 │   ├── ks_loopmoe/
 │   │   ├── __init__.py
 │   │   ├── config.py             # Model configuration
-│   │   ├── model.py              # LoopMoE architecture
-│   │   ├── convert.py            # CodeParrot -> KS AMC conversion/validation
-│   │   ├── inference.py          # Checkpoint loading and generation helpers
-│   │   ├── training.py           # Training loop
+│   │   ├── model.py              # LoopMoE architecture, gradient checkpointing
+│   │   ├── convert.py            # Memory-mapped CodeParrot conversion/validation
+│   │   ├── checkpoint.py         # Safetensors mmap I/O, integrity, state packing
+│   │   ├── inference.py          # .safetensors/.pt/directory loading & generation
+│   │   ├── cpu.py                # OMP/MKL/PyTorch thread + RSS helpers
+│   │   ├── quantization.py       # Dynamic INT8 CPU quantization
+│   │   ├── optimizations.py      # Staged freeze, LoRA, GaLore-style AdamW
+│   │   ├── training.py           # Training loop, staged schedule, recovery
 │   │   ├── data.py               # Data loading (binary shards)
 │   │   └── eval.py               # Evaluation utilities
 │   ├── train.py                  # Main training script
 │   └── pyproject.toml
 ├── scripts/
 │   ├── convert_codeparrot.py     # Download/convert/validate/save/infer CodeParrot
-│   └── infer_codeparrot.py       # CPU inference with converted KS AMC Flash
+│   ├── infer_codeparrot.py       # CPU inference (float32 or dynamic INT8)
+│   ├── train_codeparrot_staged.py # Frozen-pretrained staged training + recovery
+│   └── evaluate_optimizations.py # Isolated CPU optimization/memory benchmarks
+├── tests/
+│   └── test_ks_loopmoe_pipeline.py # unittest suite for the CPU pipeline
 ├── configs/
 │   ├── small.yaml                # Default config
 │   ├── tiny_tinystories.yaml     # Tiny TinyStories chat model config
@@ -144,8 +152,9 @@ original CodeParrot tokenizer/vocabulary.
 | Positions | Learned absolute embeddings, max sequence 1024 |
 | Vocabulary | 32,768 (CodeParrot BPE, `<|endoftext|>` id = 0) |
 | Precision / device | float32, CPU |
-| Parameters | 337.72M (1.29 GB checkpoint) |
-| Measured peak RSS | ~3.1 GB (conversion + validation + inference, budget 12 GB) |
+| Parameters | 337.72M (1.23 GiB `model.safetensors`) |
+| Measured peak RSS | 3051.5 MB (conversion + validation + inference; budget 12 GB) |
+| Inference threads | 4 intra-op, 1 inter-op (OMP/MKL bounded) |
 
 ### Conversion Mapping
 
@@ -162,36 +171,144 @@ original CodeParrot tokenizer/vocabulary.
 - All 149 source parameter tensors are mapped; 24 GPT-2 causal-mask buffers are
   ignored because causal masks are computed analytically.
 
-### Commands
+### Memory-Efficient Conversion and Safetensors Loading
+
+- **Source memory mapping**: `pytorch_model.bin` is opened with
+  `torch.load(..., map_location="cpu", weights_only=True, mmap=True)`; 149
+  float16 parameter tensors are touched layer-by-layer (24 GPT-2 causal-mask
+  buffers are ignored/recomputed).
+- **Meta construction**: the 337.72M target model is built on `meta`, moved to
+  CPU with `to_empty` (no random re-initialization of pretrained slots), tied
+  `lm_head`/`tok_emb` storage is restored, non-persistent buffers (causal
+  masks/router counters) are recomputed, and only genuinely new components
+  (routers, residual scales) are initialized.
+- **Safetensors checkpoint**: `save_model_safetensors` streams live model
+  tensors atomically to `model.safetensors`, dropping the shared-storage
+  `lm_head.weight` alias and recording it in metadata. Metadata (model config,
+  identity, source hashes, conversion info) is embedded in the safetensors
+  header (`ks_amc_meta`) and mirrored in `checkpoint_meta.json`.
+- **Memory-mapped tensor-by-tensor loading**: `safe_open` maps the file and
+  copies one tensor at a time into a meta-initialized model; no full Python
+  state dict is built. The load report records 412 tensors, 1288.3 MB loaded,
+  and per-layer group byte counts.
+- **Integrity manifests**: `integrity.json` stores the checkpoint file size,
+  file SHA-256, and per-tensor SHA-256/shape/dtype/byte count. Conversion also
+  verifies all 388 mapped target tensors exactly match source transforms
+  (max abs diff `0.0`), and hashes all 149 source tensors plus the source file.
+- **CPU thread control**: `ks_loopmoe/cpu.py` sets `OMP_NUM_THREADS`,
+  `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS`, and
+  `NUMEXPR_NUM_THREADS` before PyTorch is imported in all entry scripts, then
+  configures `torch.set_num_threads(4)` and inter-op threads `1`.
+
+Validation on the restored checkpoint: weight mapping max abs diff `0.0` (388
+tensors), end-to-end reference logits max abs diff `8.58e-6`, cosine similarity
+`1.00000000`, top-1 agreement `100%`, tokenizer vocab 32,768 and byte-identical
+tokenizer vocabulary files, EOS id `0`.
+
+### CPU Inference (Float32 and Dynamic INT8)
 
 ```bash
-# Convert, validate, save, and run inference tests (uses local snapshot if present)
-python scripts/convert_codeparrot.py \
-  --source /tmp/opencode/models/codeparrot-small-multi \
-  --output-dir checkpoints/ks_amc_flash_codeparrot \
-  --config-out configs/codeparrot_small_multi_loopmoe.yaml \
-  --threads 4
-
-# CPU code generation with the saved checkpoint
+# Float32 CPU code generation (checkpoint directory resolves model.safetensors)
 python scripts/infer_codeparrot.py \
   --prompt "def hello_world():" \
-  --max-new-tokens 48 --temperature 0.2 --threads 4
+  --max-new-tokens 48 --temperature 0.2 --threads 4 --verify-integrity
 
-# Serve the converted code model in the WebUI on a separate port
+# Dynamic INT8 inference (181 Linear layers quantized to qint8 weights)
+python scripts/infer_codeparrot.py \
+  --prompt "def hello_world():" \
+  --max-new-tokens 48 --threads 4 --int8
+# Optional: --keep-lm-head-fp32 to preserve higher logit fidelity on output head
+
+# Serve the converted code model in the WebUI
 python webtest/server.py --port 8081 \
-  --checkpoint checkpoints/ks_amc_flash_codeparrot/model.pt \
-  --tokenizer checkpoints/ks_amc_flash_codeparrot
+  --checkpoint checkpoints/ks_amc_flash_codeparrot \
+  --tokenizer checkpoints/ks_amc_flash_codeparrot --threads 4
+# Add --int8 for dynamic INT8 serving
 ```
 
-The converter writes `model.pt`, `tokenizer.json`, `tokenizer_config.json`,
-byte-identical `vocab.json`/`merges.txt`, `config.json`/`config.yaml`,
-`identity.json`, `conversion_report.json`, and `sample_outputs.txt` into the
-checkpoint directory. Converting all 12 layers with
-`num_recurrent_iterations=1` reproduces the original CodeParrot logits to a max
-absolute difference of `7.6e-6` with cosine similarity `1.00000000` and 100%
-top-1/top-5 agreement. The default port 8080 WebUI remains on the tiny
-TinyStories chat checkpoint; the converted code model can be served on port 8081
-as shown above.
+`load_checkpoint` accepts `.safetensors`, legacy `.pt`, or a checkpoint
+directory. The WebUI defaults remain the tiny TinyStories chat checkpoint
+(`checkpoints/ks_amc_tinystories.pt` + root `tokenizer.json`), and that legacy
+`.pt` checkpoint remains loadable/generatable.
+
+### Staged Freezing, LoRA, GaLore, and Recovery
+
+Pretrained weights are frozen initially; only new router/residual parameters
+(36,876 params, 0.011% of the model) are trained in the `new` stage. Later
+stages can unfreeze `experts` (283.38M, 83.91%), `attention` (311.73M, 92.30%),
+or the `full` model via `--stage-plan`.
+
+```bash
+# Train new components first, save safetensors training checkpoints,
+# and automatically resume/fall back to the newest valid checkpoint.
+python scripts/train_codeparrot_staged.py \
+  --checkpoint checkpoints/ks_amc_flash_codeparrot/model.safetensors \
+  --output-dir checkpoints/ks_amc_flash_codeparrot_staged \
+  --stage new --stage-plan new:100,experts:500 \
+  --max-steps 500 --sequence-length 128 --gradient-checkpointing \
+  --threads 4
+
+# Optional memory-efficient training variants:
+#   --optimizer galore --galore-rank 16   (low-rank projected optimizer states)
+#   --lora-rank 8 --lora-alpha 16         (frozen base + trainable adapters)
+```
+
+Training checkpoints write `model_step_XXXXXXXX.safetensors`,
+`optimizer_step_XXXXXXXX.safetensors`, JSON skeleton/metadata
+`training_state_step_XXXXXXXX.json`, and an atomic `latest.json` pointer (plus
+`model_latest.safetensors`/`optimizer_latest.safetensors` convenience links).
+`save_on_interrupt` handles `KeyboardInterrupt`/`SIGTERM` and exception exit
+paths. On restart, `auto_resume` uses `latest.json` when valid, otherwise
+scans newest-to-oldest and falls back to the newest checkpoint whose size,
+SHA-256, metadata, and safetensors headers validate. `keep_last_n` controls
+retention.
+
+### Optimization Evaluation (4 CPU cores, 12 GB budget)
+
+Run each measurement in an isolated child process:
+
+```bash
+python scripts/evaluate_optimizations.py --threads 4 \
+  --keep-lm-head-fp32   # optional INT8 variant flag
+```
+
+Measured results from `checkpoints/ks_amc_flash_codeparrot/optimization_eval.json`:
+
+| Technique | Result |
+|-----------|--------|
+| Float32 baseline | 16.9 tok/s; 1288.3 MB model tensors; 1.30 s load; RSS after load 1658 MB; peak RSS 2925 MB |
+| Dynamic INT8 | 181 Linear layers; 421.2 MB tensors (3.06× reduction); RSS after quantization 1050 MB; 39.3 tok/s (2.33×); cosine 0.9952; top-1 92.3%; top-5 90.8%; greedy continuation differs |
+| Gradient checkpointing | Exact loss/grad equivalence (max abs diff 0.0 across 24 trainable router/residual tensors); 1.70× forward+backward time (0.308 s → 0.524 s), trading activation memory for recompute |
+| Staged freezing | `new` 36,876 trainable (0.011%) → `experts` 283.38M (83.91%) → `attention` 311.73M (92.30%) → `full` 337.72M |
+| LoRA (rank 4, alpha 8) | 168 Linear modules wrapped, 2.14M adapter params (0.629%); initial logit diff 0.0; one step 0.38 s; frozen base unchanged, adapters updated |
+| GaLore-style AdamW (rank 16) | On 768×3072 weight: optimizer state 18.87 MB → 0.44 MB (42.67× reduction); 1.54× step time overhead; finite updates |
+
+Dynamic INT8 is implemented with direct
+`torch.ao.nn.quantized.dynamic.Linear.from_float` replacement because this
+PyTorch CPU build's `quantize_dynamic` path left modules unquantized.
+
+### Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The suite covers synthetic GPT-2→LoopMoE conversion mapping, safetensors
+round-trip/tied-alias/integrity corruption detection, nested optimizer state
+packing, exact gradient checkpointing, LoRA identity/frozen-base updates,
+dynamic INT8, GaLore state reduction, staged checkpoint fallback/recovery, and
+(generated) code continuation using the converted checkpoint when present.
+
+The converter writes `model.safetensors`, `checkpoint_meta.json`,
+`integrity.json`, `tokenizer.json`, `tokenizer_config.json`, byte-identical
+`vocab.json`/`merges.txt`, `config.json`/`config.yaml`, `identity.json`,
+`conversion_report.json`, and `sample_outputs.txt` into the checkpoint
+directory. Converting all 12 layers with `num_recurrent_iterations=1`
+reproduces the original CodeParrot logits to a max absolute difference of
+`8.6e-6` with cosine similarity `1.00000000` and 100% top-1/top-5 agreement.
+The default WebUI remains compatible with the tiny TinyStories chat
+checkpoint; the converted code model can be served on another port with
+`--checkpoint checkpoints/ks_amc_flash_codeparrot`.
 
 ## Data Pipeline (Rust)
 
@@ -266,10 +383,10 @@ Each MoE layer has:
 ### Checkpointing
 
 ```python
-# Auto-saves every N steps
+# Atomic safetensors training checkpoint (model + optimizer/scaler/RNG state)
 save_checkpoint(model, optimizer, scaler, step, config, metrics, checkpoint_dir)
 
-# Resume
+# Resume from explicit path/directory or auto-recover newest valid checkpoint
 step, metrics = load_checkpoint(checkpoint_path, model, optimizer, scaler, device)
 ```
 
