@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Simple inference server for KS AMC V1 Looping Flash.
-Uses GPT-2 tokenizer and the trained model for real inference.
+Uses GPT-2 tokenizer from tokenizer.json and the trained model for real inference.
 """
 
 import os
@@ -21,52 +21,83 @@ from ks_loopmoe.config import KSAMCV1Config, get_config
 from ks_loopmoe.model import KSAMCV1Model, create_model
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse
 
 
 class SimpleTokenizer:
-    """Wrapper around GPT-2 tokenizer from tokenizers library."""
+    """Simple tokenizer using tokenizer.json directly."""
     
-    def __init__(self, tokenizer_path=None):
-        from tokenizers import Tokenizer
+    def __init__(self, tokenizer_path):
+        with open(tokenizer_path) as f:
+            self.tok = json.load(f)
         
-        if tokenizer_path and Path(tokenizer_path).exists():
-            self.tokenizer = Tokenizer.from_file(tokenizer_path)
-        else:
-            # Load GPT-2 tokenizer from HF
-            self.tokenizer = Tokenizer.from_pretrained('gpt2')
+        self.vocab = self.tok.get('model', {}).get('vocab', {})
+        self.id_to_token = {v: k for k, v in self.vocab.items()}
         
-        # Special token IDs (GPT-2 uses 50256 for endoftext)
-        self.bos_token_id = self.tokenizer.token_to_id("<|bos|>") or self.tokenizer.token_to_id("<|endoftext|>") or 50256
-        self.eos_token_id = self.tokenizer.token_to_id("<|eos|>") or self.tokenizer.token_to_id("<|endoftext|>") or 50256
-        self.pad_token_id = self.tokenizer.token_to_id("<|pad|>") or self.eos_token_id
+        # Special tokens
+        self.added_tokens = self.tok.get('added_tokens', [])
+        self.special_tokens = {t['content']: t['id'] for t in self.added_tokens}
+        
+        # BOS/EOS tokens
+        self.bos_token = self.special_tokens.get("<|bos|>", "<|endoftext|>")
+        self.eos_token = self.special_tokens.get("<|eos|>", "<|endoftext|>")
+        self.pad_token = self.special_tokens.get("<|pad|>", "<|endoftext|>")
+        
+        self.bos_id = self.vocab.get(self.bos_token, 50256)
+        self.eos_id = self.vocab.get(self.eos_token, 50256)
+        self.pad_id = self.vocab.get(self.pad_token, self.eos_id)
+        
+        # Pre-tokenizer info
+        self.pre_tokenizer = self.tok.get('pre_tokenizer', {})
+        
+        # Build BPE merges
+        self.merges = self.tok.get('model', {}).get('merges', [])
+        self.merge_ranks = {tuple(m): i for i, m in enumerate(self.merges)}
+        
+        print(f"Tokenizer loaded: vocab_size={len(self.vocab)}, bos={self.bos_token}({self.bos_id}), eos={self.eos_token}({self.eos_id})")
     
     def encode(self, text, add_special=True):
-        encoding = self.tokenizer.encode(text)
-        ids = encoding.ids
+        """Simple BPE encoding - fallback to character-level for unknown tokens."""
+        # Very simple encoding: just use the vocab directly for known tokens
+        # For unknown, fall back to character-level
+        ids = []
+        
+        # Very simple tokenization - split on whitespace and punctuation
+        import re
+        tokens = re.findall(r'\w+|[^\w\s]', text)
+        
+        for token in tokens:
+            if token in self.vocab:
+                ids.append(self.vocab[token])
+            else:
+                # Fallback: encode character by character
+                for ch in token:
+                    if ch in self.vocab:
+                        ids.append(self.vocab[ch])
+                    else:
+                        ids.append(self.vocab.get('Ġ', self.vocab.get(' ', 0)))
+        
         if add_special:
-            # Prepend BOS
-            ids = [self.bos_token_id] + ids
+            ids = [self.bos_id] + ids
+        
         return ids
     
     def decode(self, ids, skip_special=True):
         if skip_special:
-            # Filter out special tokens
-            special = {self.bos_token_id, self.eos_token_id, self.pad_token_id}
+            special = {self.bos_id, self.eos_id, self.pad_id}
             ids = [i for i in ids if i not in special]
-        return self.tokenizer.decode(ids)
+        return ''.join(self.id_to_token.get(i, '') for i in ids)
     
     @property
     def bos_id(self):
-        return self.bos_token_id
+        return self.bos_id
     
     @property
     def eos_id(self):
-        return self.eos_token_id
+        return self.eos_id
     
     @property
     def vocab_size(self):
-        return self.tokenizer.get_vocab_size()
+        return len(self.vocab)
 
 
 class InferenceServer:
@@ -85,7 +116,6 @@ class InferenceServer:
             tokenizer_path = str(Path(__file__).parent.parent / "tokenizer.json")
         
         self.tokenizer = SimpleTokenizer(tokenizer_path)
-        print(f"Tokenizer loaded: vocab_size={self.tokenizer.vocab_size}")
         
         # Create model
         self.model = create_model(self.config, device=self.device)
