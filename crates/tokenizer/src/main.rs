@@ -79,9 +79,7 @@ fn main() -> anyhow::Result<()> {
     
     match args.command {
         Command::Train { input, output, vocab_size } => {
-            eprintln!("Note: Tokenizer training is done in Python. Use the Python training script.");
-            eprintln!("Run: python -m ks_loopmoe.tokenizer train --input <files> --output {} --vocab-size {}", output.display(), vocab_size);
-            std::process::exit(1);
+            LoopMoETokenizer::train_from_files(&input, vocab_size, output.to_str().unwrap())?;
         }
         Command::Encode { tokenizer, text, no_special } => {
             let tk = LoopMoETokenizer::from_file(tokenizer.to_str().unwrap())?;
