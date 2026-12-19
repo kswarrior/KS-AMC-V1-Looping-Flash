@@ -1,6 +1,6 @@
 [package]
 name = "ks-tokenizer"
-description = "KS LoopMoE tokenizer wrapper and utilities"
+description = "KS AMC V1 Looping Flash tokenizer wrapper and utilities"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
