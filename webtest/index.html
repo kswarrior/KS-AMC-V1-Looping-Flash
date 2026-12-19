@@ -54,21 +54,30 @@
       letter-spacing: -0.5px;
     }
 
-    .status {
-      font-size: 12px;
-      color: var(--accent);
-      display: flex;
-      align-items: center;
-      gap: 6px;
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #eab308;
+      color: #eab308;
+      box-shadow: 0 0 8px currentColor;
+      transition: background 0.2s, color 0.2s;
     }
 
-    .status::before {
-      content: '';
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--accent);
-      animation: pulse 2s infinite;
+    .status-dot.green {
+      background: #22c55e;
+      color: #22c55e;
+    }
+
+    .status-dot.yellow {
+      background: #eab308;
+      color: #eab308;
+      animation: pulse 1s infinite;
+    }
+
+    .status-dot.red {
+      background: #ef4444;
+      color: #ef4444;
     }
 
     @keyframes pulse {
@@ -102,7 +111,9 @@
     }
 
     .message.assistant {
-      align-self: flex-start;
+      align-self: stretch;
+      width: 100%;
+      max-width: 100%;
     }
 
     .message.system {
@@ -128,10 +139,11 @@
     }
 
     .message.assistant .bubble {
-      background: var(--bg-secondary);
-      border: 1px solid var(--border);
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      padding: 0;
       color: var(--fg);
-      border-bottom-left-radius: 4px;
     }
 
     .message.system .bubble {
@@ -233,7 +245,7 @@
     .typing {
       display: flex;
       gap: 4px;
-      padding: 12px 16px;
+      padding: 4px 0;
     }
 
     .typing span {
@@ -294,7 +306,7 @@
 <body>
   <header>
     <div class="logo">KS AMC Flash</div>
-    <div class="status">Connected</div>
+    <div class="status-dot yellow" id="status-dot" role="status" aria-label="Connecting"></div>
   </header>
 
   <main id="chat" role="log" aria-live="polite"></main>
@@ -320,9 +332,32 @@
     const chat = document.getElementById('chat');
     const input = document.getElementById('input');
     const sendBtn = document.getElementById('send');
+    const statusDot = document.getElementById('status-dot');
 
     let isGenerating = false;
     const history = [];
+
+    function setStatus(state, label) {
+      statusDot.className = `status-dot ${state}`;
+      statusDot.setAttribute('aria-label', label);
+      statusDot.title = label;
+    }
+
+    async function checkHealth() {
+      if (isGenerating) {
+        setStatus('yellow', 'Generating');
+        return;
+      }
+      try {
+        const response = await fetch('/health', { cache: 'no-store' });
+        if (!response.ok) throw new Error('Bad status');
+        const data = await response.json();
+        if (data.status === 'ok') setStatus('green', 'Connected');
+        else setStatus('red', 'Disconnected');
+      } catch (_) {
+        setStatus('red', 'Disconnected');
+      }
+    }
 
     function addMessage(role, content, isSystem = false) {
       const div = document.createElement('div');
@@ -371,6 +406,7 @@
       isGenerating = true;
       sendBtn.disabled = true;
       input.disabled = true;
+      setStatus('yellow', 'Generating');
 
       // Add user message
       addMessage('user', text);
@@ -411,6 +447,7 @@
         sendBtn.disabled = false;
         input.disabled = false;
         input.focus();
+        checkHealth();
       }
     }
 
@@ -429,6 +466,10 @@
 
     // Initial focus
     input.focus();
+
+    // Connection status polling
+    checkHealth();
+    setInterval(checkHealth, 10000);
   </script>
 </body>
 </html>
