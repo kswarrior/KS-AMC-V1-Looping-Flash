@@ -1,4 +1,4 @@
-# KS LoopMoE Small Configuration
+# KS AMC V1 Looping Flash Small Configuration
 # ~100M parameters, effective depth 16 (8 unique blocks * 2 iterations)
 
 hidden_size: 512
