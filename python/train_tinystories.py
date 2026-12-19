@@ -7,8 +7,17 @@ import argparse
 import json
 import math
 import struct
+import sys
 import time
 from pathlib import Path
+
+# Configure OpenMP/MKL thread environment before importing PyTorch.
+from ks_loopmoe.cpu import configure_cpu_threads, set_cpu_env
+
+_pre = argparse.ArgumentParser(add_help=False)
+_pre.add_argument("--threads", type=int, default=4)
+_pre_args, _ = _pre.parse_known_args()
+set_cpu_env(_pre_args.threads)
 
 import torch
 import torch.nn.functional as F
@@ -96,7 +105,7 @@ def main():
     parser.add_argument("--threads", type=int, default=4)
     args = parser.parse_args()
 
-    torch.set_num_threads(args.threads)
+    configure_cpu_threads(args.threads)
     torch.manual_seed(args.seed)
     device = torch.device("cpu")
 

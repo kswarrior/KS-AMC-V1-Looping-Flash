@@ -12,11 +12,19 @@ import sys
 import argparse
 from pathlib import Path
 
-import torch
-import torch.distributed as dist
-
 # Add python to path
 sys.path.insert(0, str(Path(__file__).parent / "python"))
+
+# Configure OpenMP/MKL thread environment before importing PyTorch.
+from ks_loopmoe.cpu import configure_cpu_threads, set_cpu_env
+
+_pre = argparse.ArgumentParser(add_help=False)
+_pre.add_argument("--threads", type=int, default=4)
+_pre_args, _ = _pre.parse_known_args()
+set_cpu_env(_pre_args.threads)
+
+import torch
+import torch.distributed as dist
 
 from ks_loopmoe.config import KSAMCV1Config, get_config
 from ks_loopmoe.model import KSAMCV1Model, create_model
@@ -71,11 +79,13 @@ def parse_args():
     parser.add_argument("--wandb-project", type=str, default=None, help="W&B project name")
     parser.add_argument("--wandb-run", type=str, default=None, help="W&B run name")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument("--threads", type=int, default=4, help="CPU threads (OMP/MKL/PyTorch)")
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    configure_cpu_threads(args.threads)
     
     # Set seed
     torch.manual_seed(args.seed)
@@ -133,6 +143,7 @@ def main():
             wandb_project=args.wandb_project,
             wandb_run_name=args.wandb_run,
             resume_from=args.resume,
+            num_threads=args.threads,
         )
         
         if args.max_steps:
