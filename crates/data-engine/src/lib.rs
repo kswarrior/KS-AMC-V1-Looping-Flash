@@ -1,4 +1,4 @@
-//! KS LoopMoE Data Engine
+//! KS AMC V1 Looping Flash Data Engine
 //! 
 //! High-performance dataset ingestion, cleaning, deduplication, tokenization,
 //! and sharded binary dataset writing for code-specialized LLM training.
