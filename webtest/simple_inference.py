@@ -107,11 +107,15 @@ class SimpleTokenizer:
     
     @property
     def bos_id(self):
-        return self.bos_id
+        return self._bos_id
     
     @property
     def eos_id(self):
-        return self.eos_id
+        return self._eos_id
+    
+    @property
+    def pad_id(self):
+        return self._pad_id
     
     @property
     def vocab_size(self):
