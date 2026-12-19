@@ -3,6 +3,7 @@
 use crate::config::CleaningConfig;
 use crate::ingestion::RawDocument;
 use anyhow::Result;
+use rayon::prelude::*;
 use regex::Regex;
 use tree_sitter::{Language, Parser, Node};
 use std::sync::OnceLock;
