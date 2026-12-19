@@ -2,8 +2,8 @@
 
 use crate::cleaning::CleanedDocument;
 use anyhow::Result;
-use whatlang::{detect_lang, Lang, Script};
 use rayon::prelude::*;
+use tracing::info;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LanguageIdentifiedDocument {

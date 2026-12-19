@@ -37,6 +37,9 @@ dashmap = { workspace = true }
 indexmap = { workspace = true }
 smallvec = { workspace = true }
 arrayvec = { workspace = true }
+chrono = { workspace = true }
+rand = { workspace = true }
+rand_chacha = { workspace = true }
 
 # For language detection
 whatlang = "0.15"
