@@ -1,0 +1,43 @@
+# KS LoopMoE Small Configuration
+# ~100M parameters, effective depth 16 (8 unique blocks * 2 iterations)
+
+hidden_size: 512
+num_attention_heads: 8
+num_kv_heads: 4
+head_dim: 64
+
+num_prefix_blocks: 2
+num_recurrent_blocks: 4
+num_suffix_blocks: 2
+num_recurrent_iterations: 3
+
+num_routed_experts: 8
+num_shared_experts: 1
+top_k: 2
+expert_capacity_factor: 1.25
+router_jitter_noise: 0.01
+
+mlp_ratio: 4.0
+mlp_hidden_size: 2048
+activation: "swiglu"
+
+norm_type: "rmsnorm"
+norm_eps: 1e-6
+
+rope_theta: 100000.0
+rope_scaling: null
+attention_dropout: 0.0
+use_qk_norm: true
+
+vocab_size: 32768
+max_sequence_length: 2048
+
+initializer_range: 0.02
+tie_word_embeddings: false
+
+router_aux_loss_coef: 0.01
+z_loss_coef: 0.001
+
+gradient_checkpointing: true
+
+compute_dtype: "bfloat16"
