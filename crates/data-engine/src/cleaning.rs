@@ -82,13 +82,14 @@ fn clean_document(doc: RawDocument, config: &CleaningConfig, allowed_langs: &[St
         
         let lines_removed = original_lines - content.lines().count();
         let chars_removed = original_chars.saturating_sub(content.len());
+        let size_bytes = content.len();
         let hash = blake3::hash(content.as_bytes()).to_hex().to_string();
         
         return Ok(CleanedDocument {
             content,
             path: doc.path,
             language,
-            size_bytes: content.len(),
+            size_bytes,
             hash,
             source_url: doc.source_url,
             license: doc.license,
