@@ -16,6 +16,7 @@ from typing import Optional, Tuple, List
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint
 from torch import Tensor
 
 from .config import KSAMCV1Config
@@ -88,32 +89,16 @@ class RotaryEmbedding(nn.Module):
         self.head_dim = head_dim
         self.max_seq_len = max_seq_len
         self.theta = theta
-        device = torch.empty(0).device
-        self._build_buffers(device)
-        self.register_buffer("cos", torch.empty(0), persistent=False)
-        self.register_buffer("sin", torch.empty(0), persistent=False)
-        self._build_buffers(device, register=True)
-
-    def _build_buffers(self, device: torch.device, register: bool = False) -> None:
-        inv_freq = 1.0 / (
-            self.theta ** (torch.arange(0, self.head_dim, 2, device=device).float() / self.head_dim)
-        )
-        t = torch.arange(self.max_seq_len, device=device).float()
-        freqs = torch.outer(t, inv_freq)
-        cos = freqs.cos()
-        sin = freqs.sin()
-        if register:
-            self.cos = cos
-            self.sin = sin
-        else:
-            self.register_buffer("cos", cos, persistent=False)
-            self.register_buffer("sin", sin, persistent=False)
+        cos, sin = self._compute(torch.empty(0).device)
+        self.register_buffer("cos", cos, persistent=False)
+        self.register_buffer("sin", sin, persistent=False)
 
     def recompute_buffers(self) -> None:
         """Recompute non-persistent RoPE buffers (e.g. after meta materialisation)."""
-        device = self.cos.device if self.cos.numel() else torch.empty(0).device
-        self.register_buffer("cos", self._compute(device)[0], persistent=False)
-        self.register_buffer("sin", self._compute(device)[1], persistent=False)
+        device = self.cos.device
+        cos, sin = self._compute(device)
+        self.register_buffer("cos", cos, persistent=False)
+        self.register_buffer("sin", sin, persistent=False)
 
     def _compute(self, device: torch.device) -> Tuple[Tensor, Tensor]:
         inv_freq = 1.0 / (
@@ -579,6 +564,58 @@ class KSAMCV1Model(nn.Module):
         
         # Initialize weights
         self.apply(self._init_weights)
+
+    def reinitialize_non_persistent_buffers(self) -> None:
+        """Recompute caches/buffers that are not stored in checkpoints.
+
+        Called after ``to_empty`` on a meta-initialised model so RoPE tables,
+        causal masks and router counters contain valid values instead of
+        uninitialised memory.
+        """
+        for module in self.modules():
+            if isinstance(module, RotaryEmbedding):
+                module.recompute_buffers()
+            elif isinstance(module, GroupedQueryAttention):
+                module.recompute_causal_mask()
+            elif isinstance(module, TopKRouter):
+                module.reset_counters()
+
+    def _run_block(
+        self,
+        block: TransformerBlock,
+        x: Tensor,
+        cos: Optional[Tensor],
+        sin: Optional[Tensor],
+        attention_mask: Optional[Tensor],
+        kv_cache: Optional[Tuple[Tensor, Tensor]],
+    ) -> Tuple[Tensor, Optional[Tuple[Tensor, Tensor]], Tensor, Tensor]:
+        if (
+            self.gradient_checkpointing
+            and self.training
+            and torch.is_grad_enabled()
+            and kv_cache is None
+        ):
+            def _training_block(
+                hidden: Tensor,
+                c: Optional[Tensor],
+                s: Optional[Tensor],
+                mask: Optional[Tensor],
+            ):
+                out, _new_kv, router_logits, aux_loss = block(
+                    hidden, c, s, mask, None
+                )
+                return out, router_logits, aux_loss
+
+            x, router_logits, aux_loss = torch.utils.checkpoint.checkpoint(
+                _training_block,
+                x,
+                cos,
+                sin,
+                attention_mask,
+                use_reentrant=False,
+            )
+            return x, None, router_logits, aux_loss
+        return block(x, cos, sin, attention_mask, kv_cache)
     
     def _init_weights(self, module: nn.Module) -> None:
         """Initialize weights."""
@@ -657,8 +694,8 @@ class KSAMCV1Model(nn.Module):
         
         # --- Prefix blocks (single pass) ---
         for block in self.prefix_blocks:
-            x, new_kv, router_logits, aux_loss = block(
-                x, cos, sin, attention_mask, kv_cache[layer_idx]
+            x, new_kv, router_logits, aux_loss = self._run_block(
+                block, x, cos, sin, attention_mask, kv_cache[layer_idx]
             )
             if use_cache:
                 kv_cache[layer_idx] = new_kv
@@ -671,8 +708,8 @@ class KSAMCV1Model(nn.Module):
         # --- Recurrent blocks (looped) ---
         for iteration in range(self.config.num_recurrent_iterations):
             for block in self.recurrent_blocks:
-                x, new_kv, router_logits, aux_loss = block(
-                    x, cos, sin, attention_mask, kv_cache[layer_idx]
+                x, new_kv, router_logits, aux_loss = self._run_block(
+                    block, x, cos, sin, attention_mask, kv_cache[layer_idx]
                 )
                 if use_cache:
                     kv_cache[layer_idx] = new_kv
@@ -684,8 +721,8 @@ class KSAMCV1Model(nn.Module):
         
         # --- Suffix blocks (single pass) ---
         for block in self.suffix_blocks:
-            x, new_kv, router_logits, aux_loss = block(
-                x, cos, sin, attention_mask, kv_cache[layer_idx]
+            x, new_kv, router_logits, aux_loss = self._run_block(
+                block, x, cos, sin, attention_mask, kv_cache[layer_idx]
             )
             if use_cache:
                 kv_cache[layer_idx] = new_kv
