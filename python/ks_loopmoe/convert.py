@@ -346,6 +346,10 @@ def convert_weights(
             "target_block": block_path,
             "reuses_mlp_in_experts": len(expert_paths),
         })
+        del (
+            c_attn_w, c_attn_b, q_w, k_w, v_w, q_b, k_b, v_b,
+            c_proj_w, c_proj_b, fc_w, fc_b, down_w, down_b,
+        )
 
         # Ignore GPT-2 causal mask buffers (recomputed analytically by KS AMC).
         for ignored_suffix in ("attn.bias", "attn.masked_bias"):
