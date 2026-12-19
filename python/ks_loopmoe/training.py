@@ -258,35 +258,57 @@ def get_lr_schedule(
     return lr
 
 
-def create_optimizer(model: KSAMCV1Model, config: TrainingConfig) -> torch.optim.Optimizer:
-    """Create optimizer with parameter groups."""
-    
-    # Separate parameter groups
+def create_optimizer(
+    model: KSAMCV1Model,
+    config: TrainingConfig,
+    *,
+    include_frozen: bool = False,
+) -> torch.optim.Optimizer:
+    """Create optimizer with parameter groups.
+
+    ``include_frozen=True`` registers all parameters up front so a staged
+    training schedule can unfreeze groups without recreating the optimizer;
+    optimizer state is still allocated lazily by Adam/GaLore only for params
+    that receive gradients.
+    """
     decay_params = []
     no_decay_params = []
-    
+
     for name, param in model.named_parameters():
-        if not param.requires_grad:
+        if not include_frozen and not param.requires_grad:
             continue
         if "bias" in name or "norm" in name or "emb" in name:
             no_decay_params.append(param)
         else:
             decay_params.append(param)
-    
-    param_groups = [
-        {"params": decay_params, "weight_decay": config.weight_decay},
-        {"params": no_decay_params, "weight_decay": 0.0},
-    ]
-    
-    optimizer = torch.optim.AdamW(
+
+    param_groups = []
+    if decay_params:
+        param_groups.append({"params": decay_params, "weight_decay": config.weight_decay})
+    if no_decay_params:
+        param_groups.append({"params": no_decay_params, "weight_decay": 0.0})
+
+    optimizer_name = str(getattr(config, "optimizer", "adamw")).lower()
+    if optimizer_name in ("galore", "galore_adamw"):
+        return GaLoreAdamW(
+            param_groups,
+            lr=config.learning_rate,
+            betas=(config.beta1, config.beta2),
+            eps=config.eps,
+            rank=config.galore_rank,
+            update_proj_gap=config.galore_update_proj_gap,
+            scale=config.galore_scale,
+        )
+    if optimizer_name != "adamw":
+        raise ValueError(f"Unknown optimizer: {config.optimizer}")
+
+    # AdamW on CPU: do not pass fused=True (unsupported on CPU in many builds).
+    return torch.optim.AdamW(
         param_groups,
         lr=config.learning_rate,
         betas=(config.beta1, config.beta2),
         eps=config.eps,
-        fused=True,
     )
-    
-    return optimizer
 
 
 def train_step(
