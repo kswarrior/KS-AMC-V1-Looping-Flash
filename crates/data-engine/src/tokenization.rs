@@ -86,52 +86,10 @@ fn tokenize_document(
     })
 }
 
-pub fn train_tokenizer(documents: Vec<LanguageIdentifiedDocument>, config: &crate::config::TokenizationConfig) -> Result<()> {
-    info!("Training tokenizer on {} documents", documents.len());
-    
-    use tokenizers::models::bpe::BPE;
-    use tokenizers::tokenizer::{Tokenizer as TkTokenizer, Result as TkResult};
-    use tokenizers::pre_tokenizers::byte_level::ByteLevel;
-    use tokenizers::trainers::bpe::BpeTrainer;
-    use tokenizers::normalizers::nfc::NFC;
-    use tokenizers::normalizers::Sequence as NormalizerSequence;
-    use tokenizers::pre_tokenizers::PreTokenizerWrapper;
-    
-    // Create BPE model
-    let bpe = BPE::default();
-    let mut tokenizer = TkTokenizer::new(bpe);
-    
-    // Normalizer
-    let normalizer = NormalizerSequence::new(vec![Box::new(NFC)]);
-    tokenizer.with_normalizer(normalizer);
-    
-    // Pre-tokenizer
-    let pre_tokenizer = ByteLevel::default();
-    tokenizer.with_pre_tokenizer(PreTokenizerWrapper::ByteLevel(pre_tokenizer));
-    
-    // Trainer
-    let mut trainer = BpeTrainer::builder()
-        .vocab_size(config.vocab_size)
-        .min_frequency(2)
-        .show_progress(true)
-        .special_tokens(vec![
-            config.bos_token.clone(),
-            config.eos_token.clone(),
-            config.pad_token.clone(),
-            "<|unk|>".into(),
-            "<|mask|>".into(),
-        ])
-        .build();
-    
-    // Train from iterator
-    let texts: Vec<String> = documents.into_iter().map(|d| d.content).collect();
-    tokenizer.train_from_iterator(texts.into_iter(), &mut trainer)?;
-    
-    // Save
-    tokenizer.save(&config.tokenizer_path, false)?;
-    
-    info!("Tokenizer saved to {}", config.tokenizer_path.display());
-    Ok(())
+// Note: Tokenizer training is done in Python for now due to tokenizers crate API instability.
+// Use the Python tokenizer training script instead.
+pub fn train_tokenizer(_documents: Vec<LanguageIdentifiedDocument>, _config: &crate::config::TokenizationConfig) -> Result<()> {
+    Err(anyhow::anyhow!("Tokenizer training not implemented in Rust. Use Python tokenizer training."))
 }
 
 #[cfg(test)]
