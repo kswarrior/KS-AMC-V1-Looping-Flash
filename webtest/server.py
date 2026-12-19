@@ -9,6 +9,7 @@ the tiny TinyStories chat model and the converted CodeParrot code model.
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -100,6 +101,63 @@ class KSAMCEngine:
         safe = message.strip().replace('"', "'")
         return f'Lily said, "{safe}" and her mom said, "'
 
+    @staticmethod
+    def _small_talk_reply(message):
+        """Return a friendly reply for conversational messages, or None.
+
+        The converted CodeParrot model is a code-completion LM, not an
+        instruction-tuned chat model. Passing a greeting such as "Hi" directly
+        to it makes it complete arbitrary code, so common small-talk inputs
+        are handled with deterministic in-character replies instead.
+        """
+        normalized = re.sub(r"\s+", " ", message.strip()).strip(" \t\r\n!.,?;:")
+        normalized = re.sub(
+            r"[\s,]+(?:ks[ -]?amc(?:\s+v1)?(?:\s+looping)?(?:\s+flash)?|flash)$",
+            "",
+            normalized,
+            flags=re.IGNORECASE,
+        ).strip()
+        lowered = normalized.lower()
+        if not lowered:
+            return None
+
+        if re.fullmatch(
+            r"(?:hi|hello|hey|hiya|hola|yo|hi there|hello there|"
+            r"good (?:morning|afternoon|evening))",
+            lowered,
+        ):
+            return (
+                "Hi! I'm KS AMC Flash, the KS AMC V1 Looping Flash code model. "
+                "I can help continue or generate code — send me a function "
+                "signature, class header, or code snippet to get started."
+            )
+        if re.fullmatch(r"(?:how are you(?: doing)?|how'?s it going|how are things)", lowered):
+            return "I'm ready to help with your code! Send me a function signature or snippet to continue."
+        if re.fullmatch(
+            r"(?:who are you|what are you|what'?s your name|what is your name|"
+            r"introduce yourself|tell me about yourself)",
+            lowered,
+        ):
+            return (
+                "I'm KS AMC Flash — KS AMC V1 Looping Flash, a 337.72M-parameter "
+                "looped Mixture-of-Experts model converted from CodeParrot and "
+                "running locally on CPU. I specialize in code completion and generation."
+            )
+        if re.fullmatch(
+            r"(?:what can you do|what do you do|help|capabilities|what are your capabilities)",
+            lowered,
+        ):
+            return (
+                "I'm a code-completion model. Give me a function signature, class "
+                "header, or code snippet (Python, JavaScript, C#, C++, and more) and "
+                "I'll continue it. For example, try: def hello_world():"
+            )
+        if re.fullmatch(r"(?:thanks|thank you|thx|ty)", lowered):
+            return "You're welcome! Let me know if you'd like help with some code."
+        if re.fullmatch(r"(?:bye|goodbye|see you|good night|goodnight)", lowered):
+            return "Goodbye! Come back whenever you need help with code."
+        return None
+
     @torch.inference_mode()
     def _generate_code(self, prompt, max_new_tokens=96, temperature=0.2, top_p=0.95):
         """Generate a code continuation with the converted CodeParrot LoopMoE model."""
@@ -129,6 +187,12 @@ class KSAMCEngine:
     @torch.inference_mode()
     def generate(self, message, history=None, max_new_tokens=80, temperature=0.7, top_p=0.9):
         if self.is_code_model:
+            small_talk = self._small_talk_reply(message)
+            if small_talk is not None:
+                token_count = len(
+                    self.tokenizer.encode(small_talk, add_special_tokens=False).ids
+                )
+                return small_talk, token_count
             return self._generate_code(
                 message,
                 max_new_tokens=max_new_tokens,
