@@ -3,6 +3,7 @@
 use crate::config::ProvenanceConfig;
 use crate::language_id::LanguageIdentifiedDocument;
 use anyhow::Result;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -105,7 +106,7 @@ pub fn write_manifest(
     
     let manifest = DatasetManifest {
         version: 1,
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: Utc::now().to_rfc3339(),
         total_documents: documents.len(),
         total_tokens,
         vocab_size: engine_config.vocab_size,
