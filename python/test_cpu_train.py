@@ -38,18 +38,18 @@ def create_synthetic_data(data_dir: str, num_shards: int = 2, sequences_per_shar
              open(mask_path, "wb") as mf, \
              open(docidx_path, "wb") as df:
             
-            # Write header
+            # Write header (must match Rust ShardHeader: 64 bytes)
             header = bytearray()
-            header.extend(MAGIC)
-            header.extend(struct.pack("<I", VERSION))
-            header.extend(struct.pack("<Q", sequences_per_shard))
-            header.extend(struct.pack("<I", seq_len))
-            header.extend(struct.pack("<I", vocab_size))
-            header.extend(struct.pack("<I", num_shards))
-            header.extend(struct.pack("<H", shard_id))
-            header.extend(struct.pack("<H", 0))
-            header.extend(b"\x00" * 23)
-            assert len(header) == 64
+            header.extend(MAGIC)                    # 9 bytes
+            header.extend(struct.pack("<I", VERSION))      # 4 bytes
+            header.extend(struct.pack("<Q", sequences_per_shard))  # 8 bytes
+            header.extend(struct.pack("<I", seq_len))       # 4 bytes
+            header.extend(struct.pack("<I", vocab_size))    # 4 bytes
+            header.extend(struct.pack("<I", num_shards))    # 4 bytes
+            header.extend(struct.pack("<I", shard_id))      # 4 bytes (u32!)
+            header.extend(struct.pack("<I", 0))             # 4 bytes (u32 flags!)
+            header.extend(b"\x00" * 23)            # 23 bytes
+            assert len(header) == 64, f"Header size: {len(header)}"
             f.write(header)
             
             # Generate random sequences
