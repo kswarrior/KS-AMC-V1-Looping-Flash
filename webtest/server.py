@@ -9,7 +9,6 @@ the tiny TinyStories chat model and the converted CodeParrot code model.
 import argparse
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -86,17 +85,6 @@ class KSAMCEngine:
         safe = message.strip().replace('"', "'")
         return f'Lily said, "{safe}" and her mom said, "'
 
-    @staticmethod
-    def _is_greeting(message):
-        text = re.sub(r"\s+", " ", message.strip().lower())
-        text = re.sub(r"^[^\w]+|[^\w]+$", "", text)
-        return bool(re.fullmatch(
-            r"(hi+|hello+|hey+|hii+|hiya|yo|hola|greetings"
-            r"|good\s+(morning|afternoon|evening))"
-            r"(\s+(there|bot|assistant|model|friend))?",
-            text,
-        ))
-
     @torch.inference_mode()
     def _generate_code(self, prompt, max_new_tokens=96, temperature=0.2, top_p=0.95):
         """Generate a code continuation with the converted CodeParrot LoopMoE model."""
@@ -125,11 +113,6 @@ class KSAMCEngine:
 
     @torch.inference_mode()
     def generate(self, message, history=None, max_new_tokens=80, temperature=0.7, top_p=0.9):
-        # The tiny TinyStories model is not instruction-tuned, so handle basic
-        # greetings deterministically to give a natural chat response.
-        if self._is_greeting(message):
-            return "Hello! How can I help you today?", 7
-
         if self.is_code_model:
             return self._generate_code(
                 message,
@@ -193,7 +176,7 @@ class KSAMCEngine:
             if stop in text:
                 text = text.split(stop, 1)[0]
         text = text.strip().strip('"').strip()
-        return text or "Hello! How can I help you today?", len(new_tokens)
+        return text, len(new_tokens)
 
 
 class ChatHandler(SimpleHTTPRequestHandler):
