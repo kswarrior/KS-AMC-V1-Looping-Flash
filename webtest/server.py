@@ -2,7 +2,8 @@
 """
 Chat web server for the KS AMC V1 Looping Flash WebUI.
 
-Serves the chat UI and /api/chat using the trained KS AMC V1 model checkpoint.
+Serves the chat UI and /api/chat using a KS AMC V1 checkpoint. Supports both
+the tiny TinyStories chat model and the converted CodeParrot code model.
 """
 
 import argparse
@@ -48,18 +49,33 @@ class KSAMCEngine:
         ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         self.checkpoint_path = checkpoint_path
         self.step = int(ckpt.get("step", 0))
+        identity = ckpt.get("identity", {})
+        self.full_name = identity.get("full_name", "KS AMC V1 Looping Flash")
+        self.ai_name = identity.get("ai_name", "KS AMC Flash")
+        self.conversion = ckpt.get("conversion", {})
         self.config = KSAMCV1Config(**ckpt["model_config"])
         self.model = create_model(self.config, device=torch.device("cpu"))
         self.model.load_state_dict(ckpt["model"])
         self.model.eval()
+        if tokenizer_path.is_dir():
+            tokenizer_path = tokenizer_path / "tokenizer.json"
         self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
         self.eos_id = self.tokenizer.token_to_id("<|endoftext|>")
+        if self.eos_id is None:
+            self.eos_id = self.tokenizer.token_to_id("</s>")
         self.max_context = self.config.max_sequence_length
+        self.is_code_model = (
+            ckpt.get("format") == "ks_amc_v1_loopmoe"
+            or "codeparrot" in str(self.conversion.get("source_repo", ""))
+            or bool(getattr(self.config, "use_learned_positions", False))
+        )
         self.lock = threading.Lock()
         print(
-            f"KS AMC model loaded: {self.model.num_parameters() / 1e6:.2f}M params, "
+            f"KS AMC model loaded: {self.full_name} / {self.ai_name} | "
+            f"{self.model.num_parameters() / 1e6:.2f}M params, "
             f"step {self.step}, vocab {self.tokenizer.get_vocab_size()}, "
-            f"context {self.max_context}",
+            f"context {self.max_context}, effective_depth {self.config.effective_depth}, "
+            f"mode {'code' if self.is_code_model else 'chat'}",
             flush=True,
         )
 
@@ -82,11 +98,45 @@ class KSAMCEngine:
         ))
 
     @torch.inference_mode()
+    def _generate_code(self, prompt, max_new_tokens=96, temperature=0.2, top_p=0.95):
+        """Generate a code continuation with the converted CodeParrot LoopMoE model."""
+        ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
+        if not ids:
+            return "", 0
+        max_new = max(1, min(int(max_new_tokens), 256))
+        if len(ids) >= self.max_context:
+            ids = ids[-(self.max_context - 1):]
+        max_new = min(max_new, self.max_context - len(ids))
+        device = next(self.model.parameters()).device
+        input_ids = torch.tensor([ids], dtype=torch.long, device=device)
+        with self.lock:
+            output = self.model.generate(
+                input_ids,
+                max_new_tokens=max_new,
+                temperature=float(temperature),
+                top_k=50,
+                top_p=float(top_p),
+                eos_token_id=self.eos_id,
+            )
+        new_ids = output[0, len(ids):].tolist()
+        text = self.tokenizer.decode(new_ids, skip_special_tokens=True)
+        text = text.strip("\n").rstrip()
+        return text, len(new_ids)
+
+    @torch.inference_mode()
     def generate(self, message, history=None, max_new_tokens=80, temperature=0.7, top_p=0.9):
         # The tiny TinyStories model is not instruction-tuned, so handle basic
         # greetings deterministically to give a natural chat response.
         if self._is_greeting(message):
             return "Hello! How can I help you today?", 7
+
+        if self.is_code_model:
+            return self._generate_code(
+                message,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+            )
 
         prompt = self._prompt_for(message)
         ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
@@ -163,11 +213,16 @@ class ChatHandler(SimpleHTTPRequestHandler):
         if self.path == "/health":
             self._send_json({
                 "status": "ok",
-                "model": "KS-AMC-V1-Looping-Flash-tiny",
+                "model": self.engine.full_name,
+                "ai_name": self.engine.ai_name,
                 "backend": "ks-amc",
+                "mode": "code" if self.engine.is_code_model else "chat",
                 "checkpoint": str(self.engine.checkpoint_path),
                 "step": self.engine.step,
                 "parameters": self.engine.model.num_parameters(),
+                "effective_depth": self.engine.config.effective_depth,
+                "vocab_size": self.engine.config.vocab_size,
+                "converted_from": self.engine.conversion.get("source_repo"),
             })
             return
         if self.path in ("/", "/index.html"):
@@ -193,9 +248,12 @@ class ChatHandler(SimpleHTTPRequestHandler):
             return
 
         history = data.get("history", [])
-        max_tokens = data.get("max_tokens", 80)
-        temperature = data.get("temperature", 0.7)
-        top_p = data.get("top_p", 0.9)
+        default_tokens = 96 if self.engine.is_code_model else 80
+        default_temperature = 0.2 if self.engine.is_code_model else 0.7
+        default_top_p = 0.95 if self.engine.is_code_model else 0.9
+        max_tokens = data.get("max_tokens", default_tokens)
+        temperature = data.get("temperature", default_temperature)
+        top_p = data.get("top_p", default_top_p)
 
         try:
             start_time = time.time()
@@ -209,7 +267,8 @@ class ChatHandler(SimpleHTTPRequestHandler):
             elapsed = time.time() - start_time
             self._send_json({
                 "response": response,
-                "model": "KS AMC V1 Looping Flash (tiny)",
+                "model": self.engine.full_name,
+                "ai_name": self.engine.ai_name,
                 "tokens_generated": tokens_generated,
                 "time_seconds": round(elapsed, 3),
                 "step": self.engine.step,
@@ -235,9 +294,12 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--checkpoint", default=None, help="Path to KS AMC checkpoint .pt")
-    parser.add_argument("--tokenizer", default=None, help="Path to tokenizer.json")
+    parser.add_argument("--tokenizer", default=None, help="Path to tokenizer.json or tokenizer directory")
+    parser.add_argument("--threads", type=int, default=4, help="CPU threads for inference")
     args = parser.parse_args()
 
+    if args.threads > 0:
+        torch.set_num_threads(args.threads)
     print("Initializing KS AMC V1 Chat WebUI...", flush=True)
     engine = KSAMCEngine(args.checkpoint, args.tokenizer)
     ChatHandler.engine = engine
