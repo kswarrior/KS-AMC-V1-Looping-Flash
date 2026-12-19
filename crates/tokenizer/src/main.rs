@@ -1,4 +1,4 @@
-//! KS LoopMoE Tokenizer CLI
+//! KS AMC V1 Looping Flash Tokenizer CLI
 
 use clap::{Parser, Subcommand};
 use ks_tokenizer::LoopMoETokenizer;
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Parser, Debug)]
-#[command(name = "ks-tokenizer", version, about = "KS LoopMoE Tokenizer")]
+#[command(name = "ks-tokenizer", version, about = "KS AMC V1 Looping Flash Tokenizer")]
 struct Args {
     #[command(subcommand)]
     command: Command,
