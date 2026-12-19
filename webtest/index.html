@@ -171,12 +171,13 @@
       flex: 1;
       background: var(--input-bg);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px 16px;
+      border-radius: 8px;
+      padding: 11px 16px;
       color: var(--fg);
       font-size: 15px;
-      line-height: 1.5;
+      line-height: 24px;
       resize: none;
+      height: 48px;
       min-height: 48px;
       max-height: 160px;
       font-family: inherit;
@@ -197,14 +198,22 @@
       background: var(--button-bg);
       color: var(--button-fg);
       border: none;
-      border-radius: 10px;
-      padding: 12px 24px;
-      font-size: 14px;
-      font-weight: 600;
+      border-radius: 8px;
+      width: 48px;
+      height: 48px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
       transition: background 0.15s, transform 0.1s;
-      white-space: nowrap;
       flex-shrink: 0;
+    }
+
+    #send svg {
+      width: 20px;
+      height: 20px;
+      display: block;
     }
 
     #send:hover:not(:disabled) {
@@ -276,8 +285,8 @@
         gap: 8px;
       }
       #send {
-        padding: 12px 16px;
-        font-size: 13px;
+        width: 48px;
+        height: 48px;
       }
     }
   </style>
@@ -288,11 +297,7 @@
     <div class="status">Connected</div>
   </header>
 
-  <main id="chat" role="log" aria-live="polite">
-    <div class="message system">
-      <div class="bubble">Welcome to KS AMC V1 Looping Flash. I am KS AMC Flash. Type a message or code prompt to begin.</div>
-    </div>
-  </main>
+  <main id="chat" role="log" aria-live="polite"></main>
 
   <footer>
     <div class="input-wrapper">
@@ -302,7 +307,12 @@
         rows="1"
         spellcheck="false"
         aria-label="Message input"></textarea>
-      <button id="send" aria-label="Send message">Send</button>
+      <button id="send" aria-label="Send message">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 19V5"></path>
+          <path d="M5 12l7-7 7 7"></path>
+        </svg>
+      </button>
     </div>
   </footer>
 
@@ -342,7 +352,7 @@
 
     function autoResize() {
       input.style.height = 'auto';
-      input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+      input.style.height = Math.min(input.scrollHeight + 2, 160) + 'px';
     }
 
     function showTyping() {
