@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tracing::{debug, info};
 
-pub fn exact_dedup(documents: Vec<CleanedDocument>) -> Result<Vec<CleanedDocument>> {
+pub fn exact_dedup(documents: &[CleanedDocument]) -> Result<Vec<CleanedDocument>> {
     info!("Starting exact deduplication on {} documents", documents.len());
     
     let mut seen = HashSet::new();
@@ -20,7 +20,7 @@ pub fn exact_dedup(documents: Vec<CleanedDocument>) -> Result<Vec<CleanedDocumen
     
     for doc in documents {
         if seen.insert(doc.hash.clone()) {
-            unique.push(doc);
+            unique.push(doc.clone());
         }
     }
     
@@ -28,7 +28,7 @@ pub fn exact_dedup(documents: Vec<CleanedDocument>) -> Result<Vec<CleanedDocumen
     Ok(unique)
 }
 
-pub fn minhash_dedup(documents: Vec<CleanedDocument>, engine_config: &crate::DataEngineConfig) -> Result<Vec<CleanedDocument>> {
+pub fn minhash_dedup(documents: &[CleanedDocument], engine_config: &crate::DataEngineConfig) -> Result<Vec<CleanedDocument>> {
     info!("Starting MinHash LSH deduplication on {} documents", documents.len());
     
     let config = DedupConfig::default();
@@ -49,14 +49,14 @@ pub fn minhash_dedup(documents: Vec<CleanedDocument>, engine_config: &crate::Dat
     let candidate_pairs = find_candidate_pairs(&buckets);
     
     // Verify candidates with Jaccard similarity
-    let to_remove = verify_candidates(&documents, &signatures, candidate_pairs, config.minhash_threshold);
+    let to_remove = verify_candidates(documents, &signatures, candidate_pairs, config.minhash_threshold);
     
     let mut unique = Vec::new();
     let remove_set: HashSet<_> = to_remove.into_iter().collect();
     
     for doc in documents {
         if !remove_set.contains(&doc.hash) {
-            unique.push(doc);
+            unique.push(doc.clone());
         }
     }
     
