@@ -135,7 +135,7 @@ class KSAMCV1Config:
 
 # Default configurations for different scales
 CONFIGS = {
-    "tiny": LoopMoEConfig(
+    "tiny": KSAMCV1Config(
         hidden_size=256,
         num_attention_heads=4,
         num_kv_heads=2,
@@ -150,7 +150,7 @@ CONFIGS = {
         vocab_size=32768,
         max_sequence_length=1024,
     ),
-    "small": LoopMoEConfig(
+    "small": KSAMCV1Config(
         hidden_size=512,
         num_attention_heads=8,
         num_kv_heads=4,
@@ -165,7 +165,7 @@ CONFIGS = {
         vocab_size=32768,
         max_sequence_length=2048,
     ),
-    "medium": LoopMoEConfig(
+    "medium": KSAMCV1Config(
         hidden_size=768,
         num_attention_heads=12,
         num_kv_heads=6,
@@ -180,7 +180,7 @@ CONFIGS = {
         vocab_size=32768,
         max_sequence_length=4096,
     ),
-    "large": LoopMoEConfig(
+    "large": KSAMCV1Config(
         hidden_size=1024,
         num_attention_heads=16,
         num_kv_heads=8,
@@ -198,7 +198,7 @@ CONFIGS = {
 }
 
 
-def get_config(name: str) -> LoopMoEConfig:
+def get_config(name: str) -> KSAMCV1Config:
     """Get a predefined configuration by name."""
     if name not in CONFIGS:
         raise ValueError(f"Unknown config: {name}. Available: {list(CONFIGS.keys())}")
