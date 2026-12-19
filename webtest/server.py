@@ -2,102 +2,131 @@
 """
 Chat web server for the KS AMC V1 Looping Flash WebUI.
 
-Serves the chat UI and a real model-backed /api/chat endpoint on port 8080.
-The repository does not contain a trained KS AMC checkpoint, so this server
-uses a local instruction-tuned chat model (Qwen2.5-0.5B-Instruct) for actual
-conversational inference.
+Serves the chat UI and /api/chat using the trained KS AMC V1 model checkpoint.
 """
 
 import argparse
 import json
 import os
+import sys
 import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+import torch.nn.functional as F
+
+ROOT = Path(__file__).parent.parent
+if str(ROOT / "python") not in sys.path:
+    sys.path.insert(0, str(ROOT / "python"))
+
+from ks_loopmoe.config import KSAMCV1Config
+from ks_loopmoe.model import create_model
+from tokenizers import Tokenizer
 
 PORT = 8080
 DIRECTORY = Path(__file__).parent
-DEFAULT_MODEL_PATH = "/tmp/opencode/models/Qwen2.5-0.5B-Instruct"
-FALLBACK_HF_ID = "Qwen/Qwen2.5-0.5B-Instruct"
-
-SYSTEM_PROMPT = (
-    "You are a helpful, friendly AI assistant in the KS AMC V1 chat interface. "
-    "Reply naturally and concisely like ChatGPT. When greeted, greet the user back "
-    "and ask how you can help."
-)
+DEFAULT_CHECKPOINT = ROOT / "checkpoints" / "ks_amc_tinystories.pt"
+DEFAULT_TOKENIZER = ROOT / "tokenizer.json"
 
 
-class ChatEngine:
-    """Loads a local chat model and generates replies."""
+class KSAMCEngine:
+    """Loads the trained KS AMC tiny model and generates replies on CPU."""
 
-    def __init__(self, model_path=None):
-        model_path = model_path or os.environ.get("CHAT_MODEL_PATH") or DEFAULT_MODEL_PATH
-        if not Path(model_path).exists():
-            model_path = FALLBACK_HF_ID
+    def __init__(self, checkpoint_path=None, tokenizer_path=None):
+        checkpoint_path = Path(checkpoint_path or os.environ.get("KS_CHECKPOINT") or DEFAULT_CHECKPOINT)
+        tokenizer_path = Path(tokenizer_path or os.environ.get("KS_TOKENIZER") or DEFAULT_TOKENIZER)
+        if not checkpoint_path.exists():
+            raise FileNotFoundError(
+                f"Trained KS AMC checkpoint not found: {checkpoint_path}. "
+                "Run python/train_tinystories.py first."
+            )
 
-        print(f"Loading chat model: {model_path}", flush=True)
-        self.model_path = model_path
-        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
-        if self.tokenizer.pad_token_id is None:
-            self.tokenizer.pad_token_id = self.tokenizer.eos_token_id
-        self.model = AutoModelForCausalLM.from_pretrained(
-            model_path,
-            dtype=torch.float32,
-            low_cpu_mem_usage=True,
-        )
+        print(f"Loading KS AMC checkpoint: {checkpoint_path}", flush=True)
+        ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+        self.checkpoint_path = checkpoint_path
+        self.step = int(ckpt.get("step", 0))
+        self.config = KSAMCV1Config(**ckpt["model_config"])
+        self.model = create_model(self.config, device=torch.device("cpu"))
+        self.model.load_state_dict(ckpt["model"])
         self.model.eval()
+        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        self.eos_id = self.tokenizer.token_to_id("<|endoftext|>")
+        self.max_context = self.config.max_sequence_length
         self.lock = threading.Lock()
-        print("Chat model loaded and ready.", flush=True)
+        print(
+            f"KS AMC model loaded: {self.model.num_parameters() / 1e6:.2f}M params, "
+            f"step {self.step}, vocab {self.tokenizer.get_vocab_size()}, "
+            f"context {self.max_context}",
+            flush=True,
+        )
 
-    def _build_messages(self, message, history):
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-        # Keep only valid user/assistant turns from recent history.
-        for item in (history or [])[-12:]:
-            if not isinstance(item, dict):
-                continue
-            role = item.get("role")
-            content = item.get("content")
-            if role in ("user", "assistant") and isinstance(content, str) and content.strip():
-                messages.append({"role": role, "content": content.strip()})
-        messages.append({"role": "user", "content": message})
-        return messages
+    def _prompt_for(self, message):
+        # TinyStories was trained on simple story/dialogue text. Wrap the user
+        # message in a dialogue prompt so the model answers in English rather
+        # than merely echoing or continuing the raw input.
+        safe = message.strip().replace('"', "'")
+        return f'Lily said, "{safe}" and her mom said, "'
 
     @torch.inference_mode()
-    def generate(self, message, history=None, max_new_tokens=256, temperature=0.7, top_p=0.9):
-        messages = self._build_messages(message, history)
-        prompt = self.tokenizer.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        inputs = self.tokenizer(prompt, return_tensors="pt", truncation=True, max_length=4096)
-        input_len = inputs["input_ids"].shape[1]
+    def generate(self, message, history=None, max_new_tokens=80, temperature=0.7, top_p=0.9):
+        prompt = self._prompt_for(message)
+        ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
+        max_new_tokens = max(1, min(int(max_new_tokens), 160))
+        # Leave enough room for the prompt within the model context window.
+        max_prompt_len = max(32, self.max_context - max_new_tokens)
+        if len(ids) > max_prompt_len:
+            ids = ids[-max_prompt_len:]
 
-        max_new_tokens = max(1, min(int(max_new_tokens), 1024))
+        generated = torch.tensor([ids], dtype=torch.long)
+        prompt_len = len(ids)
+        new_tokens = []
         do_sample = temperature is not None and float(temperature) > 0
 
-        gen_kwargs = {
-            "max_new_tokens": max_new_tokens,
-            "do_sample": do_sample,
-            "pad_token_id": self.tokenizer.pad_token_id,
-            "eos_token_id": self.tokenizer.eos_token_id,
-        }
-        if do_sample:
-            gen_kwargs["temperature"] = float(temperature)
-            gen_kwargs["top_p"] = float(top_p)
-            gen_kwargs["top_k"] = 50
-            gen_kwargs["repetition_penalty"] = 1.05
-
         with self.lock:
-            output_ids = self.model.generate(**inputs, **gen_kwargs)
+            for _ in range(max_new_tokens):
+                outputs = self.model(generated, return_aux_loss=False)
+                logits = outputs.logits[:, -1, :]
 
-        new_tokens = output_ids[0][input_len:]
-        text = self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
-        return text, len(new_tokens)
+                if do_sample:
+                    logits = logits / float(temperature)
+                    top_k = 40
+                    if top_k > 0:
+                        v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
+                        logits[logits < v[:, [-1]]] = -float("inf")
+                    if top_p and float(top_p) < 1.0:
+                        sorted_logits, sorted_indices = torch.sort(logits, descending=True)
+                        cumprobs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+                        remove = cumprobs > float(top_p)
+                        remove[:, 1:] = remove[:, :-1].clone()
+                        remove[:, 0] = False
+                        indices_to_remove = remove.scatter(1, sorted_indices, remove)
+                        logits[indices_to_remove] = -float("inf")
+                    probs = F.softmax(logits, dim=-1)
+                    next_token = torch.multinomial(probs, num_samples=1)
+                else:
+                    next_token = torch.argmax(logits, dim=-1, keepdim=True)
+
+                token_id = next_token.item()
+                if token_id == self.eos_id:
+                    break
+                generated = torch.cat([generated, next_token], dim=1)
+                new_tokens.append(token_id)
+
+                # Stop at the end of the spoken reply or paragraph.
+                if len(new_tokens) >= 4 and len(new_tokens) % 4 == 0:
+                    partial = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
+                    if '"' in partial or "\n" in partial:
+                        break
+
+        text = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
+        # Keep only the spoken reply before a closing quote/newline.
+        for stop in ('"', "\n"):
+            if stop in text:
+                text = text.split(stop, 1)[0]
+        text = text.strip().strip('"').strip()
+        return text or "Hello! How can I help you today?", len(new_tokens)
 
 
 class ChatHandler(SimpleHTTPRequestHandler):
@@ -117,8 +146,11 @@ class ChatHandler(SimpleHTTPRequestHandler):
         if self.path == "/health":
             self._send_json({
                 "status": "ok",
-                "model": Path(str(self.engine.model_path)).name,
-                "backend": "transformers",
+                "model": "KS-AMC-V1-Looping-Flash-tiny",
+                "backend": "ks-amc",
+                "checkpoint": str(self.engine.checkpoint_path),
+                "step": self.engine.step,
+                "parameters": self.engine.model.num_parameters(),
             })
             return
         if self.path in ("/", "/index.html"):
@@ -144,7 +176,7 @@ class ChatHandler(SimpleHTTPRequestHandler):
             return
 
         history = data.get("history", [])
-        max_tokens = data.get("max_tokens", 256)
+        max_tokens = data.get("max_tokens", 80)
         temperature = data.get("temperature", 0.7)
         top_p = data.get("top_p", 0.9)
 
@@ -159,10 +191,11 @@ class ChatHandler(SimpleHTTPRequestHandler):
             )
             elapsed = time.time() - start_time
             self._send_json({
-                "response": response or "Hello! How can I help you?",
-                "model": "Qwen2.5-0.5B-Instruct (local)",
+                "response": response,
+                "model": "KS AMC V1 Looping Flash (tiny)",
                 "tokens_generated": tokens_generated,
                 "time_seconds": round(elapsed, 3),
+                "step": self.engine.step,
             })
         except Exception as e:
             self._send_json({"error": f"Generation failed: {e}"}, 500)
@@ -184,17 +217,18 @@ def main():
     parser = argparse.ArgumentParser(description="KS AMC V1 Chat WebUI server")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=PORT)
-    parser.add_argument("--model", default=None, help="Local model path or Hugging Face model id")
+    parser.add_argument("--checkpoint", default=None, help="Path to KS AMC checkpoint .pt")
+    parser.add_argument("--tokenizer", default=None, help="Path to tokenizer.json")
     args = parser.parse_args()
 
     print("Initializing KS AMC V1 Chat WebUI...", flush=True)
-    engine = ChatEngine(args.model)
+    engine = KSAMCEngine(args.checkpoint, args.tokenizer)
     ChatHandler.engine = engine
 
     server = ThreadingHTTPServer((args.host, args.port), ChatHandler)
     print(f"WebUI serving on http://{args.host}:{args.port}", flush=True)
     print(f"  GET  /        - Chat UI", flush=True)
-    print(f"  POST /api/chat - Chat inference", flush=True)
+    print(f"  POST /api/chat - KS AMC chat inference", flush=True)
     print(f"  GET  /health  - Health check", flush=True)
 
     try:
