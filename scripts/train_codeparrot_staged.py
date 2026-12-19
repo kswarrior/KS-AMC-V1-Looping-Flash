@@ -28,12 +28,7 @@ import torch
 from torch.utils.data import DataLoader, IterableDataset
 
 from ks_loopmoe.inference import load_checkpoint
-from ks_loopmoe.optimizations import configure_trainable_parameters
-from ks_loopmoe.training import (
-    TrainingConfig,
-    configure_trainable_parameters as _cfg_trainable,
-    train,
-)
+from ks_loopmoe.training import TrainingConfig, train
 
 
 class SyntheticTokenDataset(IterableDataset):
@@ -158,12 +153,7 @@ def main():
 
     # If generation is requested via LoRA, train() injects adapters before
     # resume/optimizer creation so checkpoint keys line up.
-    train_batches = max(
-        1,
-        (max(args.max_steps, 0) * args.gradient_accumulation_steps + args.batch_size - 1)
-        // args.batch_size
-        + 1,
-    )
+    train_batches = max(1, max(args.max_steps, 0) * args.gradient_accumulation_steps + 1)
     train_dataset = SyntheticTokenDataset(
         config.vocab_size,
         args.sequence_length,
