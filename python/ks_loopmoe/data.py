@@ -15,7 +15,7 @@ class LoopMoEDataset(IterableDataset):
     Dataset that reads sharded binary format from Rust data engine.
     
     Binary format (per shard):
-    - Header (64 bytes): magic, version, num_sequences, seq_len, vocab_size, num_shards, shard_id, flags
+    - Header (64 bytes): magic[9], version[u32], num_sequences[u64], seq_len[u32], vocab_size[u32], num_shards[u32], shard_id[u32], flags[u32], reserved[23]
     - Token data: u32[num_sequences * seq_len]
     - Mask data: u8[num_sequences * seq_len] (in separate .mask file)
     - Doc index: i32[num_sequences * seq_len] (in separate .docidx file)
@@ -61,12 +61,17 @@ class LoopMoEDataset(IterableDataset):
             if len(header) < self.HEADER_SIZE:
                 raise ValueError(f"Invalid header in {self.shard_files[0]}")
             
-            magic = header[:8]
+            # Magic is 9 bytes
+            magic = header[:9]
             if magic != self.MAGIC:
                 raise ValueError(f"Invalid magic: {magic}")
             
+            # struct format: I=u32, Q=u64, I=u32, I=u32, I=u32, I=u32, I=u32, H=u16, H=u16 (but we have u32 for shard_id and flags)
+            # Actually: version(u32), num_sequences(u64), seq_len(u32), vocab_size(u32), num_shards(u32), shard_id(u32), flags(u32), reserved[23]
+            # That's: I Q I I I I I = 4+8+4+4+4+4+4 = 32 bytes starting at offset 9
+            # Total: 9 + 32 + 23 = 64
             version, num_sequences, seq_len, vocab_size, num_shards, shard_id, flags = struct.unpack(
-                "<IQIIIHH", header[8:32]
+                "<IQIIIII", header[9:41]
             )
             
             self.version = version
@@ -108,12 +113,13 @@ class LoopMoEDataset(IterableDataset):
             
             # Verify header
             header = mm[:self.HEADER_SIZE]
-            magic = header[:8]
+            magic = header[:9]
             if magic != self.MAGIC:
                 raise ValueError(f"Invalid magic in {shard_file}")
             
+            # struct: <IQIIIII (version, num_sequences, seq_len, vocab_size, num_shards, shard_id, flags)
             _, num_sequences, seq_len, _, _, _, _ = struct.unpack(
-                "<IQIIIHH", header[8:32]
+                "<IQIIIII", header[9:41]
             )
             
             data_start = self.HEADER_SIZE
