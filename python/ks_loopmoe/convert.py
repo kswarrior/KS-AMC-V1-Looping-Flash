@@ -922,11 +922,18 @@ def convert_codeparrot(
     threads: int = 4,
 ) -> Dict:
     """Download (if needed), convert, validate, save, and inference-test a checkpoint."""
-    if threads > 0:
-        torch.set_num_threads(threads)
+    cpu_thread_info = configure_cpu_threads(threads if threads > 0 else 4)
     torch.manual_seed(seed)
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     start_time = time.time()
+
+    memory_stages: List[Dict] = []
+
+    def record_stage(label: str) -> Dict:
+        snapshot = memory_snapshot()
+        snapshot["stage"] = label
+        memory_stages.append(snapshot)
+        return snapshot
 
     source_dir = resolve_source(source, download_dir)
     output_path = Path(output_dir)
@@ -936,6 +943,11 @@ def convert_codeparrot(
 
     print(f"Source checkpoint: {source_dir}", flush=True)
     source_config, source_state = load_source_checkpoint(source_dir)
+    print(
+        f"Memory-mapped source weights: {len(source_state)} tensors "
+        f"({record_stage('source_mmap_loaded')['current_rss_mb']:.1f} MB RSS)",
+        flush=True,
+    )
     config = build_target_config(
         source_config,
         num_prefix_blocks=num_prefix_blocks,
@@ -956,17 +968,46 @@ def convert_codeparrot(
     )
 
     torch.manual_seed(seed)
-    model = create_model(config, device=torch.device("cpu"))
-    print(f"Created model with {model.num_parameters() / 1e6:.2f}M params", flush=True)
-
-    mapping_report = convert_weights(model, source_state, config)
-    del source_state
-    gc.collect()
+    model = create_conversion_model(config, seed=seed)
+    snap = record_stage("meta_model_materialized")
     print(
-        f"Mapped {mapping_report['mapped_source_tensors']} source tensors into "
-        f"{model.num_parameters() / 1e6:.2f}M parameters",
+        f"Materialized model with {model.num_parameters() / 1e6:.2f}M params "
+        f"({snap['current_rss_mb']:.1f} MB RSS)",
         flush=True,
     )
+
+    mapping_report = convert_weights(model, source_state, config)
+    snap = record_stage("weights_mapped_layer_by_layer")
+    print(
+        f"Mapped {mapping_report['mapped_source_tensors']} source tensors into "
+        f"{model.num_parameters() / 1e6:.2f}M parameters "
+        f"({snap['current_rss_mb']:.1f} MB RSS)",
+        flush=True,
+    )
+
+    weight_integrity = validate_weight_mapping_integrity(model, source_state, config)
+    print(
+        f"Weight mapping integrity: {weight_integrity['checked_target_tensors']} target "
+        f"tensors exact match (max_abs_diff={weight_integrity['max_abs_diff']:.1e})",
+        flush=True,
+    )
+    source_integrity_info = build_source_integrity_info(source_dir, source_state)
+    record_stage("integrity_hashes_computed")
+    source_summary = {
+        "repo": SOURCE_REPO,
+        "local_dir": str(source_dir),
+        "config": source_config,
+        "weights_file": source_integrity_info["path"],
+        "weights_size_bytes": source_integrity_info["size_bytes"],
+        "weights_sha256": source_integrity_info["sha256"],
+        "loaded_with_mmap": True,
+        "total_tensors_in_source": source_integrity_info["total_tensors_in_source"],
+        "ignored_causal_mask_tensors": source_integrity_info["ignored_causal_mask_tensors"],
+        "mapped_source_tensors": mapping_report["mapped_source_tensors"],
+    }
+    del source_state
+    gc.collect()
+    record_stage("source_mmap_released")
 
     # Save tokenizer/config files first so tokenizer validation can run.
     save_tokenizer_and_configs(source_dir, output_path, config, config_out_path)
@@ -987,26 +1028,65 @@ def convert_codeparrot(
             f"top1={reference_checks['top1_agreement']:.3f}",
             flush=True,
         )
+    record_stage("validation_complete")
 
-    print("Saving converted checkpoint...", flush=True)
+    print("Saving converted checkpoint in safetensors format...", flush=True)
     model.eval()
-    checkpoint_path = save_checkpoint(model, config, output_path, mapping_report)
+    checkpoint_path = save_checkpoint(
+        model,
+        config,
+        output_path,
+        mapping_report,
+        conversion_extra={
+            "source_weights_sha256": source_integrity_info["sha256"],
+            "checkpoint_format": "safetensors",
+            "loading": "memory_mapped_layer_by_layer",
+        },
+    )
+    record_stage("safetensors_saved")
+
+    integrity_manifest = build_integrity_manifest(
+        checkpoint_path,
+        source_info=source_integrity_info,
+        extra={
+            "conversion": {
+                "source_repo": SOURCE_REPO,
+                "mapped_source_tensors": mapping_report["mapped_source_tensors"],
+                "target_unique_blocks": config.num_unique_blocks,
+                "target_effective_depth": config.effective_depth,
+            }
+        },
+    )
+    integrity_path = write_integrity_manifest(checkpoint_path, integrity_manifest)
+    integrity_verification = verify_checkpoint_integrity(
+        checkpoint_path, raise_on_error=True, deep=True
+    )
+    record_stage("integrity_verified")
+    print(
+        f"Integrity verified: {integrity_manifest['tensor_count']} tensors, "
+        f"file sha256={integrity_manifest['checkpoint_sha256'][:12]}...",
+        flush=True,
+    )
     checkpoint_size_mb = checkpoint_path.stat().st_size / (1024 * 1024)
 
     # Free the in-memory model before fresh load/inference tests.
     del model
     gc.collect()
+    record_stage("model_freed_before_reload")
 
-    print("Reloading saved checkpoint for inference tests...", flush=True)
+    print("Reloading saved checkpoint (memory-mapped) for inference tests...", flush=True)
+    inference_load_info: Dict = {}
     inference_results = run_inference_tests(
         checkpoint_path,
         output_path,
         prompts,
         max_new_tokens=max_new_tokens,
         seed=seed,
+        load_info=inference_load_info,
     )
+    record_stage("inference_complete")
 
-    peak_rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+    peak_rss_mb = memory_snapshot()["peak_rss_mb"]
     if peak_rss_mb > 12 * 1024:
         raise RuntimeError(f"Peak process RAM {peak_rss_mb:.1f} MB exceeds 12 GB")
 
@@ -1017,25 +1097,40 @@ def convert_codeparrot(
             "architecture": "KS AMC V1 Looping Flash (LoopMoE)",
             "converted_from": SOURCE_REPO,
         },
-        "source": {
-            "repo": SOURCE_REPO,
-            "local_dir": str(source_dir),
-            "config": source_config,
-        },
+        "source": source_summary,
         "target_config": config.to_dict(),
         "checkpoint": {
             "path": str(checkpoint_path),
+            "format": "safetensors",
+            "loading": "memory-mapped tensor-by-tensor with meta materialization",
             "size_mb": round(checkpoint_size_mb, 1),
+            "sha256": integrity_manifest["checkpoint_sha256"],
+            "integrity_manifest": str(integrity_path),
         },
         "structure_validation": structure_checks,
         "tokenizer_validation": tokenizer_checks,
+        "weight_integrity_validation": weight_integrity,
         "reference_validation": reference_checks,
+        "integrity_validation": {
+            "manifest_path": str(integrity_path),
+            "checkpoint_sha256": integrity_manifest["checkpoint_sha256"],
+            "checkpoint_size_bytes": integrity_manifest["checkpoint_size_bytes"],
+            "tensor_count": integrity_manifest["tensor_count"],
+            "total_tensor_bytes": integrity_manifest["total_tensor_bytes"],
+            "file_size_ok": integrity_verification["file_size_ok"],
+            "file_sha256_ok": integrity_verification["file_sha256_ok"],
+            "tensors_checked": integrity_verification["tensors_checked"],
+            "passed": integrity_verification["passed"],
+        },
         "mapping": mapping_report,
+        "inference_loading": inference_load_info,
         "inference_tests": inference_results,
+        "threading": cpu_thread_info,
         "memory": {
             "final_peak_rss_mb": round(peak_rss_mb, 1),
             "budget_gb": 12,
             "passed": peak_rss_mb <= 12 * 1024,
+            "stages": memory_stages,
         },
         "total_time_seconds": round(time.time() - start_time, 1),
         "passed": True,
@@ -1050,7 +1145,7 @@ def convert_codeparrot(
     lines = [
         f"{FULL_MODEL_NAME} ({AI_NAME})",
         f"Converted from: {SOURCE_REPO}",
-        f"Checkpoint: {checkpoint_path}",
+        f"Checkpoint: {checkpoint_path} ({report['checkpoint']['format']})",
         "",
     ]
     for r in inference_results:
