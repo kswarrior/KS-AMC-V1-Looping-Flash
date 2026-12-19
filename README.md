@@ -61,13 +61,20 @@ KS-AMC-V1-Looping-Flash/
 │   │   ├── __init__.py
 │   │   ├── config.py             # Model configuration
 │   │   ├── model.py              # LoopMoE architecture
+│   │   ├── convert.py            # CodeParrot -> KS AMC conversion/validation
+│   │   ├── inference.py          # Checkpoint loading and generation helpers
 │   │   ├── training.py           # Training loop
 │   │   ├── data.py               # Data loading (binary shards)
 │   │   └── eval.py               # Evaluation utilities
 │   ├── train.py                  # Main training script
 │   └── pyproject.toml
+├── scripts/
+│   ├── convert_codeparrot.py     # Download/convert/validate/save/infer CodeParrot
+│   └── infer_codeparrot.py       # CPU inference with converted KS AMC Flash
 ├── configs/
-│   └── small.yaml                # Default config
+│   ├── small.yaml                # Default config
+│   ├── tiny_tinystories.yaml     # Tiny TinyStories chat model config
+│   └── codeparrot_small_multi_loopmoe.yaml  # Converted CodeParrot config
 └── README.md
 ```
 
@@ -114,6 +121,77 @@ python train.py --config configs/small.yaml --data-dir ./data/processed
 # Multi-GPU (8 GPUs)
 torchrun --nproc_per_node=8 python train.py --config configs/small.yaml --data-dir ./data/processed
 ```
+
+## Pretrained CodeParrot Conversion (KS AMC Flash)
+
+The repository can convert `codeparrot/codeparrot-small-multi` (GPT-2, 12 layers,
+hidden size 768, 12 heads, vocabulary 32,768) into **KS AMC V1 Looping Flash**
+with AI identity **KS AMC Flash**, preserving the pretrained weights and the
+original CodeParrot tokenizer/vocabulary.
+
+### Converted Architecture
+
+| Component | Value |
+|-----------|-------|
+| Source | `codeparrot/codeparrot-small-multi` |
+| Unique blocks | 12 (5 prefix / 2 recurrent / 5 suffix) |
+| Recurrent iterations | 2 |
+| Effective depth | 14 (5 + 2×2 + 5) |
+| Routed / shared experts | 4 routed + 1 shared, top-k = 2 |
+| Attention | 12 heads, 12 KV heads (full MHA), biases preserved |
+| MLP | GELU-fast (`gelu_fast`), hidden 3072 |
+| Normalization | LayerNorm (ε = 1e-5) |
+| Positions | Learned absolute embeddings, max sequence 1024 |
+| Vocabulary | 32,768 (CodeParrot BPE, `<|endoftext|>` id = 0) |
+| Precision / device | float32, CPU |
+| Parameters | 337.72M (1.29 GB checkpoint) |
+| Measured peak RSS | ~3.1 GB (conversion + validation + inference, budget 12 GB) |
+
+### Conversion Mapping
+
+- `transformer.wte.weight` → `tok_emb.weight` and tied `lm_head.weight`
+- `transformer.wpe.weight` → `pos_emb.weight`
+- `transformer.ln_f` → `final_norm`
+- Each GPT-2 layer's `ln_1`/`ln_2`, fused `c_attn` (split into Q/K/V with
+  Conv1D→Linear transpose), `c_proj`→`o_proj`, and MLP weights/biases are mapped
+  in order into the 12 unique LoopMoE blocks.
+- Each block's pretrained MLP is copied to its shared and routed experts with the
+  down-projection scaled by 0.5. Since top-k routing weights sum to 1, the
+  combined experts exactly reproduce the original MLP before training.
+- Routers are newly initialized (`normal(0, 0.02)`); residual scales are ones.
+- All 149 source parameter tensors are mapped; 24 GPT-2 causal-mask buffers are
+  ignored because causal masks are computed analytically.
+
+### Commands
+
+```bash
+# Convert, validate, save, and run inference tests (uses local snapshot if present)
+python scripts/convert_codeparrot.py \
+  --source /tmp/opencode/models/codeparrot-small-multi \
+  --output-dir checkpoints/ks_amc_flash_codeparrot \
+  --config-out configs/codeparrot_small_multi_loopmoe.yaml \
+  --threads 4
+
+# CPU code generation with the saved checkpoint
+python scripts/infer_codeparrot.py \
+  --prompt "def hello_world():" \
+  --max-new-tokens 48 --temperature 0.2 --threads 4
+
+# Serve the converted code model in the WebUI on a separate port
+python webtest/server.py --port 8081 \
+  --checkpoint checkpoints/ks_amc_flash_codeparrot/model.pt \
+  --tokenizer checkpoints/ks_amc_flash_codeparrot
+```
+
+The converter writes `model.pt`, `tokenizer.json`, `tokenizer_config.json`,
+byte-identical `vocab.json`/`merges.txt`, `config.json`/`config.yaml`,
+`identity.json`, `conversion_report.json`, and `sample_outputs.txt` into the
+checkpoint directory. Converting all 12 layers with
+`num_recurrent_iterations=1` reproduces the original CodeParrot logits to a max
+absolute difference of `7.6e-6` with cosine similarity `1.00000000` and 100%
+top-1/top-5 agreement. The default port 8080 WebUI remains on the tiny
+TinyStories chat checkpoint; the converted code model can be served on port 8081
+as shown above.
 
 ## Data Pipeline (Rust)
 

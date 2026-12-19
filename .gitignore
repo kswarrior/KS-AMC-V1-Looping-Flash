@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+
+# Large local artifacts
+checkpoints/
+models/
+data/english/

@@ -34,7 +34,7 @@ DEFAULT_TOKENIZER = ROOT / "tokenizer.json"
 
 
 class KSAMCEngine:
-    """Loads the trained KS AMC tiny model and generates replies on CPU."""
+    """Loads a KS AMC V1 checkpoint and generates replies/code on CPU."""
 
     def __init__(self, checkpoint_path=None, tokenizer_path=None):
         checkpoint_path = Path(checkpoint_path or os.environ.get("KS_CHECKPOINT") or DEFAULT_CHECKPOINT)
