@@ -42,9 +42,9 @@ class SimpleTokenizer:
         self.eos_token = self.special_tokens.get("<|eos|>", "<|endoftext|>")
         self.pad_token = self.special_tokens.get("<|pad|>", "<|endoftext|>")
         
-        self.bos_id = self.vocab.get(self.bos_token, 50256)
-        self.eos_id = self.vocab.get(self.eos_token, 50256)
-        self.pad_id = self.vocab.get(self.pad_token, self.eos_id)
+        self._bos_id = self.vocab.get(self.bos_token, 50256)
+        self._eos_id = self.vocab.get(self.eos_token, 50256)
+        self._pad_id = self.vocab.get(self.pad_token, self._eos_id)
         
         # Pre-tokenizer info
         self.pre_tokenizer = self.tok.get('pre_tokenizer', {})
@@ -53,7 +53,19 @@ class SimpleTokenizer:
         self.merges = self.tok.get('model', {}).get('merges', [])
         self.merge_ranks = {tuple(m): i for i, m in enumerate(self.merges)}
         
-        print(f"Tokenizer loaded: vocab_size={len(self.vocab)}, bos={self.bos_token}({self.bos_id}), eos={self.eos_token}({self.eos_id})")
+        print(f"Tokenizer loaded: vocab_size={len(self.vocab)}, bos={self.bos_token}({self._bos_id}), eos={self.eos_token}({self._eos_id})")
+    
+    @property
+    def bos_id(self):
+        return self._bos_id
+    
+    @property
+    def eos_id(self):
+        return self._eos_id
+    
+    @property
+    def pad_id(self):
+        return self._pad_id
     
     def encode(self, text, add_special=True):
         """Simple BPE encoding - fallback to character-level for unknown tokens."""
@@ -77,7 +89,9 @@ class SimpleTokenizer:
                         ids.append(self.vocab.get('Ġ', self.vocab.get(' ', 0)))
         
         if add_special:
-            ids = [self.bos_id] + ids
+            ids = [self._bos_id] + ids
+        
+        return ids
         
         return ids
     
