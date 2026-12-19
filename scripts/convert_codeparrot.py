@@ -9,6 +9,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT / "python") not in sys.path:
     sys.path.insert(0, str(ROOT / "python"))
 
+# Set OpenMP/MKL thread environment before importing PyTorch.
+from ks_loopmoe.cpu import set_cpu_env, configure_cpu_threads
+
+_pre = argparse.ArgumentParser(add_help=False)
+_pre.add_argument("--threads", type=int, default=4)
+_pre_args, _ = _pre.parse_known_args()
+set_cpu_env(_pre_args.threads)
+
 from ks_loopmoe.convert import DEFAULT_PROMPTS, SOURCE_REPO, convert_codeparrot
 
 
@@ -16,7 +24,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=(
             "Convert codeparrot/codeparrot-small-multi into a CPU-friendly "
-            "KS AMC V1 Looping Flash (LoopMoE) checkpoint."
+            "KS AMC V1 Looping Flash (LoopMoE) safetensors checkpoint."
         )
     )
     parser.add_argument(
@@ -60,6 +68,7 @@ def main():
     )
     args = parser.parse_args()
 
+    configure_cpu_threads(args.threads)
     prompts = args.prompts or DEFAULT_PROMPTS
     convert_codeparrot(
         source=args.source,
