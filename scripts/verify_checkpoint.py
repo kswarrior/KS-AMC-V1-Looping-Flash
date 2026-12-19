@@ -79,12 +79,37 @@ def verify_checkpoint(
     report: dict = {"checkpoint_input": checkpoint, "checks": checks}
     path = None
     try:
-        path = resolve_checkpoint_path(checkpoint)
+        input_path = Path(checkpoint)
+        if input_path.is_dir() and not (input_path / "model.safetensors").exists() and not (
+            input_path / "model.pt"
+        ).exists():
+            latest_path = input_path / "latest.json"
+            resolved = None
+            if latest_path.exists():
+                latest = _load_json(latest_path)
+                if latest.get("model_file"):
+                    resolved = input_path / latest["model_file"]
+            if resolved is None or not resolved.exists():
+                symlink = input_path / "model_latest.safetensors"
+                if symlink.exists():
+                    resolved = symlink
+            if resolved is None or not resolved.exists():
+                steps = sorted(input_path.glob("model_step_*.safetensors"))
+                if steps:
+                    resolved = steps[-1]
+            if resolved is not None and resolved.exists():
+                path = resolved
+        if path is None:
+            path = resolve_checkpoint_path(checkpoint)
         add("path_resolves", True, resolved=str(path), size_bytes=path.stat().st_size)
     except Exception as exc:  # noqa: BLE001 - report any failure as a check
         add("path_resolves", False, error=str(exc))
         report["passed"] = False
         report["time_seconds"] = round(time.time() - start, 3)
+        report["memory"] = memory_snapshot()
+        report["peak_rss_mb"] = round(peak_rss_mb(), 1)
+        report["current_rss_mb"] = round(current_rss_mb(), 1)
+        report["threads"] = threads
         return report
 
     report["resolved_checkpoint"] = str(path)
@@ -222,6 +247,11 @@ def verify_checkpoint(
         )
         report["passed"] = False
         report["time_seconds"] = round(time.time() - start, 3)
+        report["memory"] = memory_snapshot()
+        report["peak_rss_mb"] = round(peak_rss_mb(), 1)
+        report["current_rss_mb"] = round(current_rss_mb(), 1)
+        report["threads"] = threads
+        return report
 
     if is_safetensors and not skip_integrity:
         from ks_loopmoe.checkpoint import compute_file_sha256
