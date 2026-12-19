@@ -116,10 +116,10 @@ impl LoopMoETokenizer {
             .collect();
         
         // Train from files
-        tokenizer.train(file_paths, &mut trainer)?;
+        tokenizer.train_from_files(&mut trainer, file_paths).map_err(|e| anyhow::anyhow!("{}", e))?;
         
         // Save
-        tokenizer.save(output_path, false)?;
+        tokenizer.save(output_path, false).map_err(|e| anyhow::anyhow!("{}", e))?;
         
         println!("Tokenizer saved to {}", output_path);
         println!("Vocab size: {}", tokenizer.get_vocab_size(true));
