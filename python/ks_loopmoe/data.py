@@ -1,5 +1,5 @@
 """
-Data loading utilities for KS LoopMoE - interfaces with Rust data engine output.
+Data loading utilities for KS AMC V1 Looping Flash - interfaces with Rust data engine output.
 """
 
 import struct
@@ -10,7 +10,7 @@ import torch
 from torch.utils.data import IterableDataset, DataLoader
 
 
-class LoopMoEDataset(IterableDataset):
+class KSAMCV1Dataset(IterableDataset):
     """
     Dataset that reads sharded binary format from Rust data engine.
     
