@@ -1,5 +1,5 @@
 """
-Evaluation utilities for KS LoopMoE.
+Evaluation utilities for KS AMC V1 Looping Flash.
 """
 
 import json
