@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from tqdm import tqdm
 
 from .model import LoopMoEModel, LoopMoEOutput
-from .config import LoopMoEConfig
+from .config import KSAMCV1Config
 from .data import create_dataloader
 
 
@@ -20,7 +20,7 @@ from .data import create_dataloader
 def evaluate_perplexity(
     model: LoopMoEModel,
     data_dir: str,
-    config: LoopMoEConfig,
+    config: KSAMCV1Config,
     batch_size: int = 32,
     max_batches: Optional[int] = None,
     device: Optional[torch.device] = None,
@@ -187,7 +187,7 @@ def comprehensive_eval(
     model: LoopMoEModel,
     tokenizer,
     data_dir: str,
-    config: LoopMoEConfig,
+    config: KSAMCV1Config,
     device: Optional[torch.device] = None,
     output_path: Optional[str] = None,
 ) -> Dict[str, Any]:

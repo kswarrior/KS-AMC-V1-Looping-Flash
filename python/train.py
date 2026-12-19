@@ -18,7 +18,7 @@ import torch.distributed as dist
 # Add python to path
 sys.path.insert(0, str(Path(__file__).parent / "python"))
 
-from ks_loopmoe.config import LoopMoEConfig, get_config
+from ks_loopmoe.config import KSAMCV1Config, get_config
 from ks_loopmoe.model import LoopMoEModel, create_model
 from ks_loopmoe.training import (
     TrainingConfig,
@@ -97,7 +97,7 @@ def main():
     try:
         # Load model config
         if args.config.endswith(".yaml") or args.config.endswith(".yml"):
-            model_config = LoopMoEConfig.from_yaml(args.config)
+            model_config = KSAMCV1Config.from_yaml(args.config)
         else:
             model_config = get_config(args.config)
         

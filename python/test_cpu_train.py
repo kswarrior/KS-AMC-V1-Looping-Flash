@@ -14,7 +14,7 @@ import torch.nn as nn
 # Add python to path
 sys.path.insert(0, str(os.path.join(os.path.dirname(__file__), "python")))
 
-from ks_loopmoe.config import LoopMoEConfig, get_config
+from ks_loopmoe.config import KSAMCV1Config, get_config
 from ks_loopmoe.model import LoopMoEModel, create_model
 from ks_loopmoe.training import TrainingConfig, train_step, create_optimizer, get_lr_schedule
 from ks_loopmoe.data import LoopMoEDataset
@@ -77,7 +77,7 @@ def test_model_forward():
     """Test model forward pass on CPU."""
     print("\n=== Testing Model Forward Pass ===")
     
-    config = LoopMoEConfig(
+    config = KSAMCV1Config(
         hidden_size=256,
         num_attention_heads=4,
         num_kv_heads=2,
@@ -120,7 +120,7 @@ def test_training_step():
     """Test a single training step."""
     print("\n=== Testing Training Step ===")
     
-    config = LoopMoEConfig(
+    config = KSAMCV1Config(
         hidden_size=256,
         num_attention_heads=4,
         num_kv_heads=2,
@@ -209,7 +209,7 @@ def test_checkpoint_save_load():
     """Test checkpoint saving and loading."""
     print("\n=== Testing Checkpoint Save/Load ===")
     
-    config = LoopMoEConfig(
+    config = KSAMCV1Config(
         hidden_size=256,
         num_attention_heads=4,
         num_kv_heads=2,
@@ -264,7 +264,7 @@ def test_generation():
     """Test text generation."""
     print("\n=== Testing Generation ===")
     
-    config = LoopMoEConfig(
+    config = KSAMCV1Config(
         hidden_size=256,
         num_attention_heads=4,
         num_kv_heads=2,

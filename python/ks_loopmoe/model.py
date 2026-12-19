@@ -18,7 +18,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from .config import LoopMoEConfig
+from .config import KSAMCV1Config
 
 
 @dataclass
@@ -108,7 +108,7 @@ class SwiGLU(nn.Module):
 class GroupedQueryAttention(nn.Module):
     """Grouped Query Attention with RoPE and QK-Norm."""
     
-    def __init__(self, config: LoopMoEConfig, layer_idx: int):
+    def __init__(self, config: KSAMCV1Config, layer_idx: int):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
@@ -228,7 +228,7 @@ class GroupedQueryAttention(nn.Module):
 class Expert(nn.Module):
     """Single expert network (SwiGLU MLP)."""
     
-    def __init__(self, config: LoopMoEConfig):
+    def __init__(self, config: KSAMCV1Config):
         super().__init__()
         self.config = config
         
@@ -247,7 +247,7 @@ class Expert(nn.Module):
 class TopKRouter(nn.Module):
     """Top-K router with load balancing auxiliary loss."""
     
-    def __init__(self, config: LoopMoEConfig):
+    def __init__(self, config: KSAMCV1Config):
         super().__init__()
         self.config = config
         self.num_experts = config.num_routed_experts
@@ -317,7 +317,7 @@ class TopKRouter(nn.Module):
 class MoELayer(nn.Module):
     """Mixture-of-Experts layer with routed and shared experts."""
     
-    def __init__(self, config: LoopMoEConfig):
+    def __init__(self, config: KSAMCV1Config):
         super().__init__()
         self.config = config
         
@@ -392,7 +392,7 @@ class MoELayer(nn.Module):
 class TransformerBlock(nn.Module):
     """Single Transformer block with attention and MoE."""
     
-    def __init__(self, config: LoopMoEConfig, layer_idx: int, is_recurrent: bool = False):
+    def __init__(self, config: KSAMCV1Config, layer_idx: int, is_recurrent: bool = False):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
@@ -449,7 +449,7 @@ class LoopMoEModel(nn.Module):
     - Suffix blocks: processed once at the end
     """
     
-    def __init__(self, config: LoopMoEConfig):
+    def __init__(self, config: KSAMCV1Config):
         super().__init__()
         self.config = config
         
@@ -688,7 +688,7 @@ class LoopMoEModel(nn.Module):
         return counts
 
 
-def create_model(config: LoopMoEConfig, device: Optional[torch.device] = None) -> LoopMoEModel:
+def create_model(config: KSAMCV1Config, device: Optional[torch.device] = None) -> LoopMoEModel:
     """Factory function to create model."""
     model = LoopMoEModel(config)
     if device is not None:
@@ -698,7 +698,7 @@ def create_model(config: LoopMoEConfig, device: Optional[torch.device] = None) -
 
 if __name__ == "__main__":
     # Test model creation
-    config = LoopMoEConfig()
+    config = KSAMCV1Config()
     print(f"Config: {config}")
     print(f"Unique blocks: {config.num_unique_blocks}")
     print(f"Effective depth: {config.effective_depth}")

@@ -19,7 +19,7 @@ from torch.utils.data import DataLoader, IterableDataset
 from torch.amp import GradScaler, autocast
 
 from .model import LoopMoEModel, LoopMoEOutput
-from .config import LoopMoEConfig
+from .config import KSAMCV1Config
 
 
 @dataclass
