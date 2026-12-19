@@ -1,4 +1,4 @@
-//! KS LoopMoE Data Engine CLI
+//! KS AMC V1 Looping Flash Data Engine CLI
 
 use clap::Parser;
 use ks_data_engine::{DataEngineConfig, run_pipeline};
@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Parser, Debug)]
-#[command(name = "ks-data-engine", version, about = "KS LoopMoE Data Processing Pipeline")]
+#[command(name = "ks-data-engine", version, about = "KS AMC V1 Looping Flash Data Processing Pipeline")]
 struct Args {
     /// Input paths (files or directories)
     #[arg(short, long, value_delimiter = ',', num_args = 1..)]

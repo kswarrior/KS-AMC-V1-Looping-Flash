@@ -68,7 +68,7 @@ impl Default for DataEngineConfig {
 }
 
 pub fn run_pipeline(config: DataEngineConfig) -> Result<()> {
-    tracing::info!("Starting KS LoopMoE data pipeline");
+    tracing::info!("Starting KS AMC V1 Looping Flash data pipeline");
     
     // Stage 1: Ingestion
     let documents = ingestion::ingest(&config)?;

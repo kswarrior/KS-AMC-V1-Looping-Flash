@@ -1,6 +1,6 @@
 [package]
 name = "ks-data-engine"
-description = "Dataset ingestion, cleaning, deduplication, and sharding for KS LoopMoE"
+description = "Dataset ingestion, cleaning, deduplication, and sharding for KS AMC V1 Looping Flash"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
