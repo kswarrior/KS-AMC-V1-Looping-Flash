@@ -207,7 +207,7 @@ def get_config(name: str) -> KSAMCV1Config:
 
 if __name__ == "__main__":
     # Print default config
-    config = LoopMoEConfig()
+    config = KSAMCV1Config()
     print(f"Default config:")
     print(f"  Hidden size: {config.hidden_size}")
     print(f"  Attention heads: {config.num_attention_heads}")
