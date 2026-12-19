@@ -1,5 +1,5 @@
 """
-Training utilities for KS LoopMoE.
+Training utilities for KS AMC V1 Looping Flash.
 """
 
 import os
