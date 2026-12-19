@@ -72,7 +72,30 @@ fn clean_document(doc: RawDocument, config: &CleaningConfig, allowed_langs: &[St
         return Err(anyhow::anyhow!("Language not allowed: {}", language));
     }
     
+    // For "text" language, skip tree-sitter parsing and just do basic cleaning
     let mut content = doc.content;
+    
+    if language == "text" {
+        if config.normalize_whitespace {
+            content = normalize_whitespace(&content, config.min_line_length, config.max_line_length);
+        }
+        
+        let lines_removed = original_lines - content.lines().count();
+        let chars_removed = original_chars.saturating_sub(content.len());
+        let hash = blake3::hash(content.as_bytes()).to_hex().to_string();
+        
+        return Ok(CleanedDocument {
+            content,
+            path: doc.path,
+            language,
+            size_bytes: content.len(),
+            hash,
+            source_url: doc.source_url,
+            license: doc.license,
+            lines_removed,
+            chars_removed,
+        });
+    }
     
     if config.remove_comments {
         content = remove_comments(&content, &language)?;
