@@ -48,12 +48,18 @@ class RMSNorm(nn.Module):
 
 def apply_rotary_emb(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     """Apply rotary embeddings to query/key tensors."""
-    # x: [..., seq_len, num_heads, head_dim]
-    # cos, sin: [seq_len, head_dim//2] or [1, seq_len, 1, head_dim//2]
+    # x: [batch, seq_len, num_heads, head_dim]
+    # cos, sin: [seq_len, head_dim//2] (from RotaryEmbedding)
     orig_dtype = x.dtype
     x = x.float()
     cos = cos.float()
     sin = sin.float()
+    
+    # Reshape cos/sin for broadcasting: [1, seq_len, 1, head_dim//2]
+    # x has shape [batch, seq_len, num_heads, head_dim]
+    if cos.dim() == 2:
+        cos = cos.unsqueeze(0).unsqueeze(2)  # [1, seq_len, 1, head_dim//2]
+        sin = sin.unsqueeze(0).unsqueeze(2)
     
     # Split last dim into two halves
     d = x.shape[-1] // 2
