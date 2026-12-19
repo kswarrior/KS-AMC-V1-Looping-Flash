@@ -946,11 +946,13 @@ def train(
                         last_saved_step = step
                         print(f"  Saved safetensors checkpoint at step {step}")
 
-        if rank == 0 and (has_new_work or last_saved_step is None):
+        if rank == 0 and has_new_work and last_saved_step != step:
             ckpt_dir = Path(config.checkpoint_dir)
             save_checkpoint(model, optimizer, scaler, step, config, metrics, ckpt_dir)
             last_saved_step = step
             print("Training complete. Final safetensors checkpoint saved.")
+        elif rank == 0:
+            print("Training complete.")
 
     except KeyboardInterrupt:
         print("\nTraining interrupted; saving recovery checkpoint...", flush=True)
