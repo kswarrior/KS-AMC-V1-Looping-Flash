@@ -104,7 +104,7 @@ fn clean_document(doc: RawDocument, config: &CleaningConfig, allowed_langs: &[St
 }
 
 fn remove_comments(content: &str, language: &str) -> Result<String> {
-    let parser = create_parser(language)?;
+    let mut parser = create_parser(language)?;
     let tree = parser.parse(content, None).ok_or_else(|| anyhow::anyhow!("Parse failed"))?;
     let root = tree.root_node();
     
@@ -140,17 +140,17 @@ fn collect_comment_ranges(node: Node, source: &[u8], result: &mut String, last_e
 fn create_parser(language: &str) -> Result<Parser> {
     let mut parser = Parser::new();
     let lang = match language {
-        "python" => *PY_LANG.get().unwrap(),
-        "javascript" => *JS_LANG.get().unwrap(),
-        "typescript" => *TS_LANG.get().unwrap(),
-        "rust" => *RS_LANG.get().unwrap(),
-        "go" => *GO_LANG.get().unwrap(),
-        "java" => *JAVA_LANG.get().unwrap(),
-        "cpp" | "c++" => *CPP_LANG.get().unwrap(),
-        "c" => *C_LANG.get().unwrap(),
+        "python" => PY_LANG.get().unwrap(),
+        "javascript" => JS_LANG.get().unwrap(),
+        "typescript" => TS_LANG.get().unwrap(),
+        "rust" => RS_LANG.get().unwrap(),
+        "go" => GO_LANG.get().unwrap(),
+        "java" => JAVA_LANG.get().unwrap(),
+        "cpp" | "c++" => CPP_LANG.get().unwrap(),
+        "c" => C_LANG.get().unwrap(),
         _ => return Err(anyhow::anyhow!("Unsupported language: {}", language)),
     };
-    parser.set_language(&lang)?;
+    parser.set_language(lang)?;
     Ok(parser)
 }
 
