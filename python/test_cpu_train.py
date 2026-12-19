@@ -236,8 +236,8 @@ def test_checkpoint_save_load():
     optimizer = create_optimizer(model, train_config)
     
     with tempfile.TemporaryDirectory() as tmpdir:
-        ckpt_dir = os.path.join(tmpdir, "checkpoints")
-        os.makedirs(ckpt_dir)
+        ckpt_dir = Path(tmpdir) / "checkpoints"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
         
         from ks_loopmoe.training import save_checkpoint, load_checkpoint
         
@@ -250,7 +250,7 @@ def test_checkpoint_save_load():
         optimizer2 = create_optimizer(model2, train_config)
         
         step, metrics = load_checkpoint(
-            os.path.join(ckpt_dir, "model_step_00000100.pt"),
+            ckpt_dir / "model_step_00000100.pt",
             model2, optimizer2, None, torch.device("cpu")
         )
         
