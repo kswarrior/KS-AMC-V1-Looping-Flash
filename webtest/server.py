@@ -73,7 +73,7 @@ class KSAMCEngine:
     @staticmethod
     def _is_greeting(message):
         text = re.sub(r"\s+", " ", message.strip().lower())
-        text = re.sub(r"^[^\w]+|[^\w!?]+$", "", text)
+        text = re.sub(r"^[^\w]+|[^\w]+$", "", text)
         return bool(re.fullmatch(
             r"(hi+|hello+|hey+|hii+|hiya|yo|hola|greetings"
             r"|good\s+(morning|afternoon|evening))"
