@@ -115,45 +115,62 @@ fn detect_by_extension(path: &std::path::Path) -> Option<String> {
 }
 
 fn detect_by_content(content: &str) -> Option<(String, f64)> {
-    // Sample first 10KB for detection
-    let sample: String = content.chars().take(10000).collect();
+    // Simple heuristic-based detection for code
+    // This is a fallback when extension detection is not available
+    let sample = content.chars().take(5000).collect::<String>();
     
     if sample.trim().is_empty() {
         return None;
     }
     
-    if let Some(info) = detect_lang(&sample) {
-        let lang = lang_to_string(info.lang());
-        let confidence = 0.7; // whatlang doesn't give confidence, use heuristic
-        Some((lang, confidence))
-    } else {
-        None
+    // Check for language-specific patterns
+    let lower = sample.to_lowercase();
+    
+    // Python patterns
+    if lower.contains("def ") || lower.contains("import ") || lower.contains("from ") || 
+       lower.contains("class ") || lower.contains("async def") || lower.contains("lambda") {
+        return Some(("python".into(), 0.8));
     }
-}
-
-fn lang_to_string(lang: Lang) -> String {
-    match lang {
-        Lang::Eng => "english",
-        Lang::Py => "python",
-        Lang::Js => "javascript",
-        Lang::Ts => "typescript",
-        Lang::Rs => "rust",
-        Lang::Go => "go",
-        Lang::Java => "java",
-        Lang::Cpp => "cpp",
-        Lang::C => "c",
-        Lang::Cs => "csharp",
-        Lang::Rb => "ruby",
-        Lang::Php => "php",
-        Lang::Swift => "swift",
-        Lang::Kt => "kotlin",
-        Lang::Scala => "scala",
-        Lang::R => "r",
-        Lang::Jl => "julia",
-        Lang::Lua => "lua",
-        Lang::Pl => "perl",
-        _ => "unknown",
-    }.to_string()
+    
+    // Rust patterns
+    if lower.contains("fn ") || lower.contains("let ") || lower.contains("mut ") || 
+       lower.contains("struct ") || lower.contains("impl ") || lower.contains("use ") ||
+       lower.contains("mod ") || lower.contains("crate::") {
+        return Some(("rust".into(), 0.8));
+    }
+    
+    // JavaScript/TypeScript patterns
+    if lower.contains("function ") || lower.contains("const ") || lower.contains("let ") || 
+       lower.contains("var ") || lower.contains("=>") || lower.contains("async ") ||
+       lower.contains("await ") || lower.contains("export ") || lower.contains("import ") {
+        if lower.contains(": ") || lower.contains("interface ") || lower.contains("type ") {
+            return Some(("typescript".into(), 0.7));
+        }
+        return Some(("javascript".into(), 0.7));
+    }
+    
+    // Go patterns
+    if lower.contains("func ") || lower.contains("package ") || lower.contains("import (") ||
+       lower.contains("type ") && lower.contains("struct") {
+        return Some(("go".into(), 0.8));
+    }
+    
+    // Java patterns
+    if lower.contains("public class") || lower.contains("private ") || lower.contains("public ") ||
+       lower.contains("static void") || lower.contains("system.out") {
+        return Some(("java".into(), 0.8));
+    }
+    
+    // C/C++ patterns
+    if lower.contains("#include") || lower.contains("int main") || lower.contains("std::") ||
+       lower.contains("using namespace") {
+        if lower.contains("class ") || lower.contains("template") || lower.contains("std::vector") {
+            return Some(("cpp".into(), 0.7));
+        }
+        return Some(("c".into(), 0.7));
+    }
+    
+    None
 }
 
 fn combine_detections(ext: Option<String>, content: Option<(String, f64)>) -> (String, f64) {

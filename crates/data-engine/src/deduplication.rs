@@ -190,7 +190,7 @@ fn estimate_jaccard(sig_a: &[u64], sig_b: &[u64]) -> f64 {
 
 // Bloom filter for fast exact duplicate detection at scale
 pub struct DocumentBloomFilter {
-    filter: parking_lot::Mutex<BloomFilter>,
+    filter: parking_lot::Mutex<BloomFilter<Vec<u8>>>,
 }
 
 impl DocumentBloomFilter {
