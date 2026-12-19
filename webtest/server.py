@@ -135,7 +135,7 @@ class KSAMCEngine:
             return "I'm ready to help with your code! Send me a function signature or snippet to continue."
         if re.fullmatch(
             r"(?:what(?:'s|s| is)?\s+your\s+name|what\s+are\s+you\s+called|"
-            r"(?:tell me|say)\s+your\s+name|your\s+name(?:\s+is)?|name)(?:\s+please)?",
+            r"(?:tell me|say)\s+your\s+name|your\s+name(?:\s+is)?|name(?:\s+is)?)(?:\s+please)?",
             lowered,
         ):
             return "My name is KS AMC Flash."
