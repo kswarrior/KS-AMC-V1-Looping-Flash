@@ -1,0 +1,37 @@
+Top 5 Tips for a Successful and Sane Kickstarter
+
+In the coming months we'll be inviting guest blog posts from a variety of people in and around indie development, across a wide range of topics, and we're delighted to present this week's expert insight from the Failbetter Games team. If the name's not familiar, their games certainly will be - Sunless Sea was developed with the aid of a Kickstarter campaign, releasing in early 2015 and emerging as one of the games of the year.
+
+Earlier this year, the team launched a new Kickstarter campaign for the follow-up, called Sunless Skies. At the time of writing, it still has a few hours to go (so go back it!), but if you're reading this after it's done, we'd recommend looking over the campaign all the same to understand how the team structured the page, the assets they used, and so on. If you have specific questions, or would like to see certain topics covered, let us know in the comments section.
+
+1. Prep your page within an inch of its life
+
+Write an introduction to your game, covering all of the most interesting or unique aspects. What will make people want to play it, instead of anything else? What will make people want to back it, with no gameplay to convince them? (Or do you have a demo?)
+
+Then make it as clear as possible. This is easier said than done! Something that makes sense to you, who knows the game backwards, might not be obvious on first reading to someone new. And you only have people’s attention for a short amount of time! Get as much feedback as you can at this stage, perhaps from someone who reviews Kickstarter campaigns professionally.
+
+We released the preview link of our page quite widely when it was almost ready. This meant lots of peoplgot to take a look at it early, which feels quite special. We’re pretty sure this contributed strongly to our campaign being funded in four hours!
+
+2. Give your backers plenty to do
+
+We knew that we had a core of people who have followed our work and backed us before, so we wanted to make sure there was something in the campaign for all of them. Some have the finances to contribute at a high level, so we created some limited backer rewards at a high tier for them. Some aren’t able to back at all, so we created social goals which they could help us fulfill. These included simple things like following us on Twitter and Twitch, and quite intensive things like getting 11 people to dress up as characters from our universe for a group picture (seven teams of people did this!). Having social goals meant we had things to talk about throughout the campaign.
+
+3. The middle-of-campaign slump is inevitable
+
+We had quite a lot going on during our campaign, with various events and social goals to keep people talking, but we still had a long period of low and steady activity for most of the month. Don’t be too disheartened if the middle of your campaign looks like a ghost town! Consider social goals to help the campaign feel like it still has momentum when there isn’t as much funding coming in. Keep communicating with your backers, cross-promoting with other relevant Kickstarters, and doing partnerships where you can (we did a free weekend on Steam for our other game, which definitely helped bring some attention!).
+
+4. Be really careful what you promise
+
+We had a lot of stretch goals in mind for Sunless Skies, and at time of writing it looks like we’ll make all of them (edit: we did it!). This is excellent news, and will really make the game sing!
+
+For Sunless Sea, our previous Kickstarter, we promised a whole expansion to the base game as a (relatively low) stretch goal. Happily it worked out for us: the base game was a success and so was the expansion. But what was a few words on the Kickstarter page ended up being over a year’s work.
+
+This time we’ve been a bit more conservative. Every team worked on the Kickstarter page, so we could spot where we were perhaps promising too much. Our production schedule and budget were consulted constantly so there was no scope creep.
+
+It doesn’t mean we won’t make DLC for Sunless Skies in future, but it does mean we’re not tied to making DLC if the worst happens and the base game isn’t a success.
+
+5. Put your health first
+
+Watching a Kickstarter succeed or fail can be really draining. You’ve put all of your efforts into something and whichever way the campaign goes it represents the beginning of even bigger amounts of work. Update on a schedule, and don’t camp in the community, reading every single comment. It can be quite addictive, but 30 days is a long time, so keep it to your normal work hours. Get plenty of sleep! Don’t be afraid to tell your backers you’re taking a few days off, at the end!
+
+This Kickstarter has been tremendous fun, but it’s also a lot more work than you might expect! Best of luck if you’re planning one!

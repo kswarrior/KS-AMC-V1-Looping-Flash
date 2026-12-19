@@ -1,0 +1,25 @@
+Harbour Updates - November 30, 2017
+
+Dean Eigenmann Blocked Unblock Follow Following Nov 30, 2017
+
+Since our last update showing some of the things the Harbour Project team has been working on, we have yet again been busy at work on a number of fronts. Since it’s been awhile, we decided it is time to update our community again.
+
+New Design Language
+
+Some of you may have already noticed that the Harbour Project has gotten a fresh new face. This came with a series of changes we decided to make as part of our branding overhaul. Including our renaming from Harbour Protocol to Harbour Project, which we decided was needed as the project has turned into a lot more than just a protocol.
+
+With our redesign comes a fresh new logo, this fits the new image we are going for much better. Our goal is to display a more friendly and approachable image.
+
+Along with the new logo our website has been updated too, you can see the new design over at harbourproject.io.
+
+Whitepaper Draft
+
+Along with our new website, we have recently released an early draft of our whitepaper. This can also be found on the newly updated website, we are updating it repeatedly so we would love to hear your feedback!
+
+Project Outreach
+
+Along with design changes, we have been working on reaching out to various projects talking to them and on boarding some of them to use Harbour in their respective projects.
+
+Fee Manager
+
+Additionally, we have decided to open source our project called feemanager. It is an in development project for easily charging fees on function executions in solidity smart contracts. We are still working on updating it to get it to optimal functionality as well as adding support for fees to be charged in ERC20 tokens.

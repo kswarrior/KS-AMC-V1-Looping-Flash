@@ -1,0 +1,3 @@
+Weather! Here is a very early first peek at our new weather system. Pictured here it is drizzling freezing rain after snowfall in the wasteland. Snow realistically piles on top of surfaces exposed to the weather. Things under cover or interiors do not get rain or snow in them.
+
+We plan on adding cold and hot survival to accompany the new beautiful weather effects. We’ll have rain and snow, plus dust storms, and hopefully even lightning. What is really cool is the old trampled snow we have in the snow biome gets fresh snow on top of it and windows and nooks and crannies just get some snow in them. It accumulates over time and changes appearance it looks awesome. I’ll post a video once we get everything polished.

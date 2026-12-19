@@ -1,0 +1,55 @@
+Summary
+
+As circuits and electronic components become more complex, visual circuit building tools are more difficult to use effectively. If you wish that you could just write your circuits in Python then you’re in luck! Dave Vandenbout created a library called SKIDL that brings the power and flexibility of Python to the realm of Electrical Engineering and he tells us all about it in this weeks show.
+
+Do you want to try out some of the tools and applications that you heard about on Podcast.__init__? Do you have a side project that you want to share with the world? Check out Linode at linode.com/podcastinit or use the code podcastinit2018 and get a $20 credit to try out their fast and reliable Linux virtual servers. They’ve got lightning fast networking and SSD servers with plenty of power and storage to run whatever you want to experiment on.
+
+Preamble
+
+Hello and welcome to Podcast.__init__, the podcast about Python and the people who make it great.
+
+I would like to thank everyone who has donated to the show. Your contributions help us make the show sustainable.
+
+When you’re ready to launch your next project you’ll need somewhere to deploy it. Check out Linode at linode.com/podcastinit and get a $20 credit to try out their fast and reliable Linux virtual servers for running your awesome app.
+
+Visit our site to subscribe to our show, sign up for our newsletter, read the show notes, and get in touch.
+
+To help other people find the show you can leave a review on iTunes, or Google Play Music, and tell your friends and co-workers
+
+Join our community! Visit discourse.pythonpodcast.com for your opportunity to find out about upcoming guests, suggest questions, and propose show ideas.
+
+Your host as usual is Tobias Macey and today I’m interviewing Dave Vandenbout about SKIDL, a library for designing and validating circuit layouts.
+
+Interview
+
+Introductions
+
+How did you get introduced to Python?
+
+Can you describe what SKIDL is and the problem that you were trying to solve when you first started it?
+
+Most of my experience designing circuits has been done using a graphical tool. If you are using Python for the entire layout does it become difficult to understand the overall circuit without the visual representation? Is there a way to generate a circuit diagram from the SKIDL code for a visual reference?
+
+It seems that there is a substantial amount of electrical knowledge required to be able to design and build schematics in code. For someone who is more of a hobbyist or is just starting to work with circuit design are there any facilities of SKIDL to assist with that understanding?
+
+What does the testing and validation process of a generated circuit look like?
+
+What does the internal architecture of SKIDL look like and what are some of the biggest challenges that you have faced while building it?
+
+For the generated netlist does SKIDL take into account voltage losses due to the lengths of the traces in the final PCB and does it have any facilities to optimize the overall layout for space and efficiency?
+
+Sometimes a circuit board is meant to be accessible for maintenance or even display purposes. Is it possible to specify the arrangement of components to make them more aesthetically pleasing or to space them so that they are easier to access physical interface ports (e.g. GPIO pins or I2C buses)?
+
+What are some of the most interesting or surprising uses of SKIDL that you have seen?
+
+Keep In Touch
+
+Picks
+
+Tobias Samsonite Tectonic Backpack
+
+Dave Ball 4 by Jim Bouton
+
+Links
+
+The intro and outro music is from Requiem for a Fish The Freak Fandango Orchestra / CC BY-SA

@@ -1,0 +1,35 @@
+Add to bag
+
+? You can use these filters to attempt to find similar discs this can be useful when switching between brands or looking for a replacement of a hard to find to disc you can also look for complements to a disc if you want to find a more overstable or understable counterpart to a particular disc, increase the tolerance to widen the search or decrease it to narrow down the search.
+
+Currently not filtered
+
+Less Stable
+
+Similar
+
+More Stable
+
+Faster
+
+Slower
+
+Reset Filter
+
+Delete
+
+Add to bag
+
+? Here we can add discs that aren't in the database easiest is if you copy and modify an already existing disc.
+
+Distance is measured in feet and is roughly between 0-450 feet and is the distance the disc will achieve when thrown at its intended speed.
+
+HSS aka High Speed Stability(turn) is measured between -100 to 100 and is usually negative
+
+LSS aka Low Speed Stability(fade) is measured between -100 to 100 and is usually positive
+
+Type is the classification for the disc.
+
+Name ? Name of the disc you want to add. Distance ? Distance of the disc you want to add when thrown at its intended speed. HSS ? High Speed Stability(turn) is a value between -100 to 100. LSS ? Low Speed Stability(fade) is a value between -100 to 100. Type ? The Classification of the disc you want to add. Putter Midrange Fairway Driver Distance Driver Copy Add
+
+tolerance for similarity)

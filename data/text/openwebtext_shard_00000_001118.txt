@@ -1,0 +1,23 @@
+A Look At The New Music In 1.9.2
+
+6:48 AM Will Sterling 2 Comments
+
+New Island Music
+
+With Salt, we've always wanted to keep the music unobtrusive and so we originally opted to only have music play occasionally at sea. We believe that too much music can be overstimulating and actually take away from the immersion of a game. Walking around on an island listening to the birds, wind, and waves hitting the shore can really immerse you in the game, and we didn't want music to take away from that.
+
+That being said, we do think that some island music could be beneficial in the right setting and with the right restrictions. We've decided to introduce new music for large natural islands. These islands are usually quite big and do not contain enemies. This means a good bit of time spent on these islands is pure exploration and walking across the land. We figured these islands would be a good place to introduce some light and occasional music.
+
+I've composed specific songs for day and night time that will be able to play while you are exploring large natural islands.
+
+Here are some of the songs you can expect to hear soon.
+
+Day Island Examples
+
+Night Island Examples
+
+Soundtrack Update
+
+We'd also like to note that we've updated the soundtrack to include the boss music in the game as well. You can stream the soundtrack in its entirety for free here . We will eventually be releasing a downloadable copy of it when the game releases.
+
+Thanks for reading as always we'd love to hear your feedback!

@@ -1,0 +1,41 @@
+This article is about Russian and Soviet chess composer. For Russian and Soviet footballer, see Aleksei Troitsky (footballer)
+
+A. A. Troitsky
+
+Alexey Alexeyevich Troitsky, or Alexei, Troitzky, or Troitzki (Russian: Алексе́й Алексе́евич Тро́ицкий) (March 14, 1866–August 1942) is considered to have been one of the greatest composers of chess endgame studies.[1] He is widely regarded as the founder of the modern art of composing chess studies (Seirawan 2003:91). Troitsky died of starvation during World War II at the siege of Leningrad, where his notes were destroyed.
+
+One of his most famous works involves analyzing the endgame with two knights versus a pawn, see Troitsky line. John Nunn analyzed this endgame with an endgame tablebase and stated that "the analysis of Troitsky ... is astonishingly accurate" (Nunn 1995:265).
+
+Compositions [ edit ]
+
+This section uses algebraic notation to describe chess moves.
+
+Troitsky was a prolific composer of endgame studies. Irving Chernev included nine of them in his book 200 Brilliant Endgames. The diagram shows one of them.
+
+Troitsky, 1909 a b c d e f g h 8 8 7 7 6 6 5 5 4 4 3 3 2 2 1 1 a b c d e f g h White to move and win
+
+The main line goes:
+
+1. Nb6! Qe8 2. Nd7! Kc4 3. Qxc7+ Kb4 4. Qc5+ Kb3 5. Qc3+ Ka4 6. Qd4+ Ka3 7. Nc5 Qb8 8. Qa1+ Kb4 9. Na6+
+
+and White wins (Chernev 1989:207–8).
+
+Books [ edit ]
+
+Troitzky, A. (1924), 500 Endspielstudien , Verlag Kagan Berlin
+
+, Verlag Kagan Berlin Troitzky, A. A. (1968), 360 Brilliant and Instructive End Games , Dover Publications (reprint), ISBN 0-486-21959-3
+
+Troitzky, A. (1992), Collection of Studies, Tschaturanga Ed. Olms, ISBN 3-283-00114-6. Reprinted in 2006 by Ishi Press, ISBN 0-923891-10-2. The 360 studies above plus a supplement on the theory of the endgame of two knights against pawns.
+
+See also [ edit ]
+
+Two knights endgame (contains Troitsky line)
+
+Notes [ edit ]
+
+^ Collection of Chess Studies, In the introduction to Sam Sloan writes "... Trotzky is considered to have been the greatest composer of chess endgame studies ever."
+
+References [ edit ]
+
+Troitzky Chess, invented by Paul Byway, a chess variant where checkmate by two knights can be forced.

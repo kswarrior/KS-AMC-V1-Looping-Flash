@@ -1,0 +1,25 @@
+After MeeGo 1.0, which was unveiled back in June 2010, you can now welcome the MeeGo 1.1 for handsets. It is now available for download so you can give it a try straight away if you have a Nokia N900 and you are feeling adventurous enough to dual boot it along with Maemo. As we said on our Previous Leak Here ... MeeGo 1.1 is coming to N900 on October, And it Does!
+
+As the video below reveals, the new MeeGo 1.1 brings U-Boot support to the Nokia N900, which means dual booting MeeGo and Meamo is finally possible as it was announced some time ago. This OS will Makes you Forget All about Maemo... brings Cool New features and Great Simple GUI on a very smooth platform. Any Question about installing Instructions please let us know in the Comments!
+
+Video of N900 Running MeeGo 1.1 Below!
+
+Update! Screenshots of MeeGo1.1
+
+This Release includes:
+
+Core OS 1.1 – consolidated common base operating system for all UXs
+
+Netbook UX 1.1 - complete set of core applications for netbooks
+
+In-Vehicle Infotainment (IVI) UX 1.1 - includes a sample IVI home screen and taskbar built with Qt 4.7 and speech recognition
+
+Handset UX 1.1 - technology snapshot implements basic development UX for voice calling, SMS messaging, web browsing, music and video playback, photo viewing, and connection management
+
+SDK 1.1 Beta - SDK for MeeGo Core OS and supported UXs will be released during the coming days before the MeeGo Summit conference in Dublin.
+
+"The 1.1 Core OS provides a complete set of enabling technologies for mobile computing. The MeeGo stack contains Linux Kernel 2.6.35, X.org server 1.9.0, Web Runtime, Qt 4.7, and Qt Mobility 1.0.2, supporting the contacts, location, messaging, multimedia, and sensor and service frameworks. It also includes a number of leading edge components, such as the oFono telephony stack, the ConnMan connection manager, the Tracker data indexer, the Telepathy real-time communications framework, the Buteo sync framework, and many more.
+
+These technologies are brought to application developers through the MeeGo API, which is based on Qt and other technologies, such as the MeeGo Touch Framework. Furthermore, with the latest Qt version 4.7 the MeeGo developer experience is now enhanced with the introduction of QML, the easy to use scripting technology for animated touch-enabled GUI apps." Source: MeeGo.com
+
+Download here

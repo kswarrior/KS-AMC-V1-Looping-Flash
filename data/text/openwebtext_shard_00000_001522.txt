@@ -1,0 +1,63 @@
+Please select your country: United States Argentina Australia Austria Belarus Belgium Brazil Brunei Bulgaria Canada Chile China Colombia Croatia Cyprus Czech Republic Czechoslovakia (1945-1992) Denmark East Germany (1949-1990) Estonia Finland France Georgia Germany Greece Hong Kong Hungary Iceland India Indonesia Ireland Israel Italy Japan Latvia Lithuania Luxembourg Macau Macedonia Malaysia Malta Mexico The Netherlands New Zealand North Korea Norway Philippines Poland Portugal Romania Russia Saudi Arabia Serbia Singapore Slovakia Slovenia South Korea Spain Sweden Switzerland Taiwan Thailand Turkey Ukraine United Arab Emirates United Kingdom Uruguay Vietnam U.S.S.R. (1922-1991) Yugoslavia (1945-1992) Africa » Cameroon Africa » South Africa Worldwide Other
+
+Not an American user?
+
+Description
+
+Screenshots
+
+Promo Images
+
+Alternate Titles
+
+"X-Wing :מלחמת הכוכבים" -- Hebrew spelling
+
+"Star Wars: X-Wing - Space Combat Simulator" -- Tag-lined title
+
+"Star Wars: X-Wing - Simulador de Combate Espacial" -- Spanish tag-lined title
+
+Part of the Following Groups
+
+User Reviews
+
+Critic Reviews
+
+Forums
+
+Topic # Posts Last Post Manual/docs 3 Indra was here (20923)
+
+Jul 12, 2007
+
+Trivia
+
+Cancelled Amiga port
+
+Christmas
+
+Death Star
+
+Installation
+
+Limited Edition
+
+References
+
+In the Tour of Duty I -Mission 1, You have to Identify 4 cargo containers and destroy them..The cargo containers are names Arreis, Nigiro, Ocrim and Esorp. You think LucasGames had something gunning for Sierra, Origin and MicroProse?
+
+In one of the later missions, you have to fly to a space-probe called BFG-9000. This is the Big Fucking Gun in the iD Software game DOOM.
+
+Awards
+
+Computer Gaming World October 1993 (Issue #111) – Simulation Game of the Year (together with World Circuit) November 1996 (15th anniversary issue) – #11 Hardest Computer Game
+
+Electronic Entertainment March 1994 – Editors' Choice Awards: Best Game
+
+Game Informer August 2001 (Issue #100) - #42 in the "Top 100 Games of All Time" poll
+
+GameStar (Germany) Issue 12/1999 - #19 in the "100 Most Important PC Games of the Nineties" ranking
+
+Origin Awards 1993 - Best Fantasy or Science Fiction Computer Game
+
+robotriot Star Wars: X-Wing (DOS) on Dec 05, 1999 (9071) added(DOS) on Dec 05, 1999
+
+is a space combat simulation, the first in the Star Wars universe. From the cockpits of X-Wing, Y-Wing and A-Wing starfighters, players fight for the Rebel Alliance in their struggle against the evil Galactic Empire.Unlike earlier titles in the genre like Wing Commander employs a polygonal 3D engine: flat-shaded polygons are combined with bitmaps only for explosion effects.The game features a comprehensive training element. Before starting on real missions, players should navigate the pilot proving grounds, also known as 'Maze', by flying through a course of doorways set atop platforms in space, preferably without missing any, all while keeping an eye on the tight time limit. Higher levels add additional challenges like hostile laser turrets. Next to the 'Maze', there are simulated historical missions (six for each of the three fighters) that prepare for the complex missions in the rest of the game.The main part of the game consists of three separate campaigns, called Tours of Duty. The Tours can be played in any order, even though they build on each other story-wise: Tour I, 'A New Ally', tells of the Rebellion's search for political allies in their fight against the Empire, while the Emperor launches Operation Strike Fear, a major offensive against the Rebels. Tour II, 'The Great Search' chronicles the Rebels' search for the plans to the Empire's new superweapon, the Death Star. Tour III, 'The Gathering Storm', tells of their efforts to find and destroy the battle station. Animated cutscenes are featured after certain missions to continue the story.Each Tour consists of around a dozen missions, which include a wide variety of objectives. There are standard strike, escort and defense assignments, but also reconnaissance flights - just scanning ships without attacking them - or capture operations - disabling enemy ships, then protecting the transport carrying the strike team during the takeover. The game of course culminates in the famous attack on the Death Star.The three flyable fighters all handle differently and are thus more or less suitable for the different types of missions. The X-Wing is heavily armed and armored, and is usually used on strike missions. The Y-Wing is slower and less well protected, but is the only ship equipped with ion cannons, necessary for disabling ships. With its high speed and maneuverability, the A-Wing is ideal for recon and intercept missions.Next to lasers and ion cannons, the fighters are armed with limited amounts of warheads: proton torpedoes are slow and highly destructive, while concussion missiles are faster, but yield less damage.A unique feature of the game is energy management: Energy must be divided between engines, weapons and shields. At the standard settings, weapons and shields don't recharge - energy must be diverted from the engines for that, slowing the ship. On the other hand, putting more power into the engines adds speed, but drains shields and guns. Energy can also be transferred between the systems, boosting weapons power at the expense of shields or vice versa.Space is populated by many ships besides the player's, most of which are well-known from the movies. The Empire will usually launch waves of TIE Fighters, Interceptors and Bombers from Star Destroyers. The Rebels employ large Mon Calamari cruisers and Corellian Corvettes. In use by both sides are Nebulon-B escort frigates and Lambda-class shuttles. Some ships not seen in the movies include the Imperial assault gunboat, the stormtrooper transport and bulk freighters. Friendly fighters will sometimes accompany the player, and can be given specific orders.An Amiga version was announced in magazines but was never released. Perhaps a wise move since the game is almost unplayable without an analog joystick, and analog joysticks for the Amiga were rare.If you play the game on Christmas you will see Santa Claus on the floor of the Space Station after you have selected your pilot.The Death Star trench when playing with maximum detail settings (otherwise it's a bit like cheating) has a few more objects into which you can crash. Some of them look like T-shaped "bridges" and frameworks, which are absent in the originalmovie. It seems they are modeled after the Disneyland's Star Tours ride, which climaxes with the trench run. If you look closely, you can compare the differences and notice the fact that the Star Tours trench was built using bits of the second Death Star model (from), as it was constructed in mid-1980s. A minor detail, yet it adds more obstacles to dodge, which are not to be seen in the movie.The floppy install program was known to cause panic among first-time players. Instead of showing a percentage completed based on disks, it counted actual files. The problem was that half of the files were on the fifth and final disk. IE, you're installing it, it takes four disks just to reach the halfway mark, and you spend the entire last disk certain that your copy was incomplete.Theof(the original floppy disk based release) contained a companion book called. This book contained spec sheets for the various spacecraft in the game, short stories, a "who's who" for the races of theuniverse and much more. Theversions are identifiable only by a small round sticker on the front of the box. Apart from, the contents are the same as the normal version of the game.

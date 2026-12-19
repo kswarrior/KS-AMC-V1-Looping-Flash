@@ -1,0 +1,11 @@
+Since the Pi House Generator was posted on Make and some other places today and I’ve been meaning to do it for a while, I’m posting a longer sample of the program’s output. This mp3 is an hour and half randomly selected from a 10 hour recording I made recently (~100MB download).
+
+update: here is a torrent of the full 10 hours, please seed!
+
+update2: I’ve been told the torrent isn’t working. I can’t look into it now, but I’ll try again in a few days.
+
+update3: A bunch of people have emailed asking about getting a copy of the Pi House program. I may release it at some point, but it needs some work to be ready for public release and it currently only supports uncompressed samples, which means the samples take up over a gig.
+
+update4: Because I got dugg I had to temporarily remove the mp3s, I ran out of bandwidth. I’m looking for somebody else to host them…
+
+update5: mp3s back up.

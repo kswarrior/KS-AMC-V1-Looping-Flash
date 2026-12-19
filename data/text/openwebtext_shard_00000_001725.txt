@@ -1,0 +1,41 @@
+Better broadband is coming as a result of improvements to wholesale plans announced by Chorus this morning, but an analyst says it may be a year before consumers benefit.
+
+Chorus said it would offer faster ultrafast broadband (UFB) plans as well as new copper broadband plans that would offer consumers the guaranteed ability to watch HD video online, without interruption when internet access usually came under strain at peak times.
+
+Telecom and Vodafone welcomed its announcement. Vodafone New Zealand chief executive Russell Stanners said Vodafone had long argued that the ultimate benefit of investing in fibre was speed and Chorus had listened.
+
+Telecom spokesman Andrew Pirie said it was “pleased in principle” with Chorus’ proposals, for example with a speed hike for lower-cost ultrafast broadband services. But he said they would also require investment by service providers such as itself.
+
+Broker Forsyth Barr said in a research note that, because of that, it did not expect internet providers would retail plans based on the new wholesale services until the second quarter of next year.
+
+While Chorus’ improved wholesale products will in many cases cost little or nothing more, the price consumers will ultimately pay will be set by internet providers, which could charge a premium for the copper guarantee or any extra data they chose to provide with the plans.
+
+“Any internet provider needs to bear in mind that every time you get a new ‘input’ like this, there is quite a bit of time and effort required to build the systems to connect to it and sell it to customers,” Pirie said.
+
+For example, when Telecom launched services based on Chorus’ superfast VDSL copper broadband service, it had to spend $7 million, he said.
+
+Chorus will effectively increase the speeds provided by its cheapest “entry-level” UFB plan and announced other new and improved services, though in some cases slightly higher-priced wholesale plans, for both UFB and copper-based broadband.
+
+Chief executive Mark Ratcliffe said the plans offered more choice and better value.
+
+A “commercial” entry-level UFB service, which will wholesale for $40 a month from July, will offer a download speed of 100 megabits-per-second and an upload speed of 20Mbps.
+
+Chorus said that would effectively replace the entry-level UFB service it is contracted to provide under its UFB contract with the Crown, which offers speeds of 30Mbps (down) and 10Mbps (up) for $37.50, just $2.50 less. Spokesman Ian Bonnar said the government-contracted plan would still be available to any internet providers that wanted it, however.
+
+The company will also wholesale a UFB service from July that offers download and upload speeds of 100Mbps for $50 a month, and a 200Mbps symmetric service for $65, as well as some hybrid plans costing between $45 and $60.
+
+Its enhanced copper broadband offerings, available to internet providers from September, will have the biggest impact on the vast majority of consumers who have yet to make the switch to UFB.
+
+Chorus said it would wholesale a “Boost HD” copper service with sufficient bandwidth to guarantee customers would be able to watch an HD video stream at all times for its current standard copper-broadband wholesale price of $44.98 a month. The price for the standard service is due to fall to $34.44 in December as a result of two controversial Commerce Commission rulings which are currently under review.
+
+Boost HD would be available as an option on about 90 per cent of its broadband lines, Chorus said.
+
+It will also offer “Boost VDSL”, available on about 60 per cent lines, which will offer the benefit of a home-wiring upgrade, ensuring customers were ready for UFB when it became available in their street. That will also wholesale for $44.98 from September and $49.98 from December, Chorus said.
+
+Chorus cautioned when it first mooted launching enhanced copper plans last year that it might need to discuss those plans with regulators. A spokesman could not immediately confirm whether it had needed or received approval from the Commerce Commission for the new copper plans.
+
+At issue may be whether Chorus would have to cut the prices of the new services if the commission confirmed price cuts to its standard wholesale rates post-December.
+
+Chorus said the new services had necessitated a “multimillion dollar” investment in a new network switch from supplier Alcatel-Lucent that could route data at speeds of 16 terabits per second.
+
+It appeared to be making headway explaining its move to offer “better value” to beleaguered shareholders this morning. Chorus shares were up 3 cents at $1.71 in lunchtime trading on the NZX.

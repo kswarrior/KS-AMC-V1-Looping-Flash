@@ -1,0 +1,105 @@
+Cloanto Releases Amiga Forever and C64 Forever 2012
+
+August 26, 2011 - Cloanto released today Amiga Forever 2012 and C64 Forever 2012, the latest versions of the official Commodore/Amiga preservation, emulation and support suites for Windows.
+
+By adding powerful content authoring and integration functionality, Amiga Forever and C64 Forever 2012 close the circle between gaming, productivity and preservation of digital culture while adding new features and providing easier access to a universe of free and legal downloads.
+
+The new versions build on a powerful synergy of original components:
+
+RP9 file format, which is a compressed cross-platform archive containing media images, configuration, description and ancillary data, developed by Cloanto
+
+RetroPlatform Player and API to interface with different emulation plugins
+
+Cloanto's unique portfolio of ROM and OS licenses
+
+The new packages can emulate the full range of 8-bit (C64, VIC 20, PET/CBM, etc.) and 16/32-bit systems (Amiga, CDTV, etc.) using an intuitive media player-like interface. The advanced RP9 authoring functionality sets new references in preserving and making accessible digital culture from the 1980s and 1990s. Content created or edited with the Windows software can be played back on other systems, including mobile devices (in part under development).
+
+The 2012 versions not only include hundreds of software enhancements, but also add content of historical interest, like new interviews with Amiga legends RJ Mical and Dave Haynie, also with HD-quality video footage.
+
+Amiga Forever 2012 is available now in three editions:
+
+Value Edition (downloadable installer for Windows systems)
+
+Plus Edition (downloadable ISO image with additional Windows and platform-neutral content)
+
+Premium Edition (physical Plus Edition content plus additional videos on 3 DVDs)
+
+C64 Forever 2012 is available now in three editions:
+
+Amiga Forever and C64 Forever passed official Windows 7 logo tests on both x86 and x64 systems. Prices for both Amiga Forever and C64 Forever start from $9.95 (special upgrade offers).
+
+Graphics
+
+Permission is granted to use the following unmodified graphics in the original context, with attribution.
+
+Premium Edition box shots
+
+Detail of new features
+
+Workbench 1.3 and 3.X
+
+AmiKit and AmigaSYS integration
+
+AROS and Walker integration
+
+Player detail
+
+Player options detail
+
+Close options detail
+
+RP9 files
+
+RP9 Title Editor
+
+RP9 Toolbox
+
+Plus Edition CD AutoRun menu
+
+Tip of the Day
+
+Workbench 3.X environment detail
+
+Workbench 1.3 environment detail
+
+KX Light boot sequence
+
+Cloanto Logo
+
+Links
+
+Amiga Forever Home Page
+
+https://www.amigaforever.com
+
+Screenshots
+
+https://www.amigaforever.com/screenshots/
+
+Premium Edition Box Shots
+
+https://www.amigaforever.com/screenshots/box-premium/
+
+New Features
+
+https://www.amigaforever.com/whatsnew/
+
+Quick Instructions for Upgraders
+
+https://www.amigaforever.com/kb/15-121
+
+C64 Forever Home Page
+
+https://www.c64forever.com
+
+RP9 File Format Information
+
+http://www.retroplatform.com/kb/15-122
+
+This Page
+
+https://www.amigaforever.com/news-events/af-2012/
+
+Amiga Forever RSS Feed
+
+https://www.amigaforever.com/rss.xml

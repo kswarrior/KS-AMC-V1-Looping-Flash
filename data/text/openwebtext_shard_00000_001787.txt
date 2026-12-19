@@ -1,0 +1,29 @@
+The rise of Facebook as a news source
+
+News bias on the social network could have dramatic consequences for the news consumed across the world. Recent research from the Pew Center showed that 63 per cent of Americans that are on Facebook accessed news through the social site in 2015, up from 47 per cent in 2013.
+
+In fact, the research found that politics was particularly important to Facebook users - 32 per cent of Facebook users post about politics and government, while 61 per cent of Americans between 20-35 years old got their political news from Facebook every week.
+
+It's clear news is a priority: the company has rolled out a range of tools designed to make news consumption on Facebook even easier, including Instant Articles, Live Video, and Save for Later, and an updated newsfeed algorithm that prioritises the quality of articles and length of time spent reading them.
+
+How the Trending list works
+
+The Trending topics are surfaced by algorithms that identify recently spiking keywords, and are also personalised for each user by a different algorithm - location and interests all play a role in what you see.
+
+Although the Trending review team doesn't manually select sources or content, they do write topic descriptions and double-check each trending topic.
+
+According to ex-Facebook workers, the Trending team would also allegedly "inject" stories that the team deemed important, even if they weren't actually trending on the site, it has been alleged.
+
+Both the disappearance of flight MH370, the Charlie Hebdo attacks in Paris and the Black Lives Matter movement in the US were said to have been "injected" into the Trending side bar.
+
+"We would get yelled at if it was all over Twitter and not on Facebook," said a former curator.
+
+Another ex-curator said: "If a story looked like it had enough news sites covering it, we could inject it - even if it wasn't naturally trending."
+
+Facebook allegedly made sure its employees were very careful about over-promoting stories related to the social network itself in the Trending box. The company has denied claims that it uses its influence to manipulate the democratic process.
+
+News curators working for the social network have access to a list of stories trending on the site, according to employees that worked at the company until the end of 2015. They choose the stories that they think are most interesting, summarise them, write a headline, and then post them to the Trending module.
+
+Another former curator said: "It was absolutely bias. We were doing it subjectively. It just depends on who the curator is and what time of day it is."
+
+Facebook isn't the only Silicon Valley giant that has developed a news curation team. Twitter now has a team of journalists working behind its Moments section, and Apple has hired journalists to put together Apple News.

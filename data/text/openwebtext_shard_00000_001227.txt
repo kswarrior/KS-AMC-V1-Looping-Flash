@@ -1,0 +1,9 @@
+hero concept
+
+Drek'Thar Frostwolf Chieftain
+
+The elder shaman of the Frostwolf clan, Drek'Thar served as Thrall's tutor many years ago. He found the spirits of the elements to be close companions, so shamanism became his path to might. He now comes to the nexus to show is elemental power.
+
+Trait: Feral Spirits Drek'thar is assisted in combat by 2 Spirit wolves. Each wolf shares the base basic attack damage and attack speed with Drek'Thar. Sprits always attack Drek'Thar's target
+
+Abilities Storm Strike Mana Cost: 60 Cooldown: 6 sec Energizes both your weapons with lightning, dealing 275 (+4% per level) Empower Weaons Mana Cost: 20 Cooldown: 0.5 Swap between Rockbiter and Flametogue weapon enhancements. Rockbiter increases basic attack damage by 80. Flametongue causes your enemy to burn for 20 over 5 seconds. This can stack. Your basic attacks also cleave Spiritwalker grace Mana Cost: 50 Cooldown: 14 sec Remove all roots and slows and increase movement speed by 25% for 2 seconds.
