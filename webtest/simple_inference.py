@@ -256,6 +256,7 @@ class InferenceHandler(BaseHTTPRequestHandler):
                 prompt = f"<|bos|>User: {message}<|eos|><|bos|>Assistant:"
                 
                 start_time = time.time()
+                print(f"DEBUG: Calling generate with prompt={prompt[:50]}...")
                 response = self.inference_server.generate(
                     prompt,
                     max_new_tokens=max_tokens,
@@ -263,6 +264,7 @@ class InferenceHandler(BaseHTTPRequestHandler):
                     top_k=top_k,
                     top_p=top_p
                 )
+                print(f"DEBUG: generate returned: type={type(response)}, len={len(response) if hasattr(response, '__len__') else 'N/A'}")
                 elapsed = time.time() - start_time
                 
                 result = {
