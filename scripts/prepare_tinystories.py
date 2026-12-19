@@ -93,44 +93,28 @@ def prepare(parquet_files, output_dir, tokenizer_path, max_tokens, seq_len=256,
                 token_buffer.extend(ids)
                 token_buffer.append(eos_id)
                 seen_docs += 1
-                buffered_tokens = (len(shard_sequences) * seq_len) + len(token_buffer)
-                # Fill as many full sequences as possible.
-                while len(token_buffer) >= seq_len:
+                # Fill as many full sequences as possible, capped at total_sequences.
+                while (len(token_buffer) >= seq_len and
+                       written_sequences + len(shard_sequences) < total_sequences):
                     seq = token_buffer[:seq_len]
                     del token_buffer[:seq_len]
                     shard_sequences.append(seq)
                     written_tokens += seq_len
                     if len(shard_sequences) >= sequences_per_shard:
                         flush_shard()
-                    if written_sequences >= total_sequences:
-                        token_buffer.clear()
-                        break
-                if written_sequences >= total_sequences:
+                if written_sequences + len(shard_sequences) >= total_sequences:
                     break
-            if written_sequences >= total_sequences:
-                break
-
-    # Pad the final partial sequence with EOS tokens if needed.
-    if (written_sequences < total_sequences):
-        while len(shard_sequences) < total_sequences % sequences_per_shard or (total_sequences % sequences_per_shard == 0 and len(shard_sequences) > 0):
-            token_buffer.extend([eos_id] * seq_len)
-            while len(token_buffer) >= seq_len and len(shard_sequences) < sequences_per_shard:
-                seq = token_buffer[:seq_len]
-                del token_buffer[:seq_len]
-                shard_sequences.append(seq)
-                written_tokens += seq_len
-            if len(shard_sequences) >= sequences_per_shard:
-                flush_shard()
             if written_sequences + len(shard_sequences) >= total_sequences:
                 break
 
-    # Final shard may be partially filled; pad with EOS to match header count.
+    # Pad final shard with EOS if the source data ran out early.
+    while written_sequences + len(shard_sequences) < total_sequences:
+        shard_sequences.append([eos_id] * seq_len)
+        written_tokens += seq_len
+
     if shard_sequences:
         flush_shard()
 
-    # Ensure exact total_sequences: truncate or pad last shard if uneven.
-    # (Normal path already matches because sequences_per_shard divides the target
-    # once capped; handle remainder cleanly just in case.)
     shard_files = sorted(output_dir.glob("shard_*.bin"))
     actual_sequences = 0
     for p in shard_files:
