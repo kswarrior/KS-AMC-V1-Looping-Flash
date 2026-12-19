@@ -239,11 +239,11 @@ class InferenceHandler(BaseHTTPRequestHandler):
             body = self.rfile.read(content_length).decode('utf-8')
             try:
                 data = json.loads(body)
-                message = data.get('message', '').strip()
-                max_tokens = data.get('max_tokens', 512)
-                temperature = data.get('temperature', 0.8)
-                top_k = data.get('top_k', 50)
-                top_p = data.get('top_p', 0.95)
+                message = str(data.get('message', '')).strip()
+                max_tokens = int(data.get('max_tokens', 512))
+                temperature = float(data.get('temperature', 0.8))
+                top_k = int(data.get('top_k', 50))
+                top_p = float(data.get('top_p', 0.95))
             except:
                 message = ''
             
