@@ -6,7 +6,7 @@ use tokenizers::Tokenizer;
 use tokenizers::models::bpe::{BPE, BpeTrainer};
 use tokenizers::tokenizer::{Tokenizer as TkTokenizer, Result as TkResult};
 use tokenizers::pre_tokenizers::byte_level::ByteLevel;
-use tokenizers::normalizers::nfc::NFC;
+use tokenizers::normalizers::unicode::NFC;
 use tokenizers::normalizers::Sequence as NormalizerSequence;
 use tokenizers::pre_tokenizers::PreTokenizerWrapper;
 
