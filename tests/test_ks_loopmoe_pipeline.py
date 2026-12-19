@@ -473,12 +473,12 @@ class ConversionMappingTests(unittest.TestCase):
 
         model = create_conversion_model(cfg, seed=42)
         mapping = convert_weights(model, state, cfg)
-        self.assertEqual(mapping["mapped_source_tensors"], 149 if num_layers == 12 else 3 + num_layers * 8)
+        # 5 shared source tensors (wte/lm_head alias, wpe, ln_f weight+bias)
+        # plus 12 tensors per layer (norms, attention, MLP weights/biases).
+        self.assertEqual(mapping["mapped_source_tensors"], 5 + 12 * num_layers)
         self.assertEqual(mapping["target_unique_blocks"], 3)
         self.assertEqual(mapping["unmapped_source_keys"], [])
-        self.assertEqual(
-            mapping["source_layer_count"] + 0, num_layers
-        )
+        self.assertEqual(mapping["source_layer_count"], num_layers)
 
         integrity = validate_weight_mapping_integrity(model, state, cfg)
         self.assertTrue(integrity["exact_match"])
