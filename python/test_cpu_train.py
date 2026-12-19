@@ -298,7 +298,7 @@ def test_generation():
 
 def main():
     print("=" * 60)
-    print("KS LoopMoE CPU Test Suite")
+    print("KS AMC V1 Looping Flash CPU Test Suite")
     print("=" * 60)
     
     # Set deterministic behavior

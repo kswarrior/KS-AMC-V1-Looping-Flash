@@ -1,4 +1,4 @@
-//! KS LoopMoE Tokenizer
+//! KS AMC V1 Looping Flash Tokenizer
 
 use anyhow::Result;
 use std::path::Path;
