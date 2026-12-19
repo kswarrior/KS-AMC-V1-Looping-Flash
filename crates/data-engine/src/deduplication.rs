@@ -28,7 +28,7 @@ pub fn exact_dedup(documents: &[CleanedDocument]) -> Result<Vec<CleanedDocument>
     Ok(unique)
 }
 
-pub fn minhash_dedup(documents: &[CleanedDocument], engine_config: &crate::DataEngineConfig) -> Result<Vec<CleanedDocument>> {
+pub fn minhash_dedup(documents: &[CleanedDocument], _engine_config: &crate::DataEngineConfig) -> Result<Vec<CleanedDocument>> {
     info!("Starting MinHash LSH deduplication on {} documents", documents.len());
     
     let config = DedupConfig::default();
