@@ -88,14 +88,40 @@ class RotaryEmbedding(nn.Module):
         self.head_dim = head_dim
         self.max_seq_len = max_seq_len
         self.theta = theta
-        
-        # Precompute cos/sin
-        inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2).float() / head_dim))
-        t = torch.arange(max_seq_len).float()
+        device = torch.empty(0).device
+        self._build_buffers(device)
+        self.register_buffer("cos", torch.empty(0), persistent=False)
+        self.register_buffer("sin", torch.empty(0), persistent=False)
+        self._build_buffers(device, register=True)
+
+    def _build_buffers(self, device: torch.device, register: bool = False) -> None:
+        inv_freq = 1.0 / (
+            self.theta ** (torch.arange(0, self.head_dim, 2, device=device).float() / self.head_dim)
+        )
+        t = torch.arange(self.max_seq_len, device=device).float()
         freqs = torch.outer(t, inv_freq)
-        
-        self.register_buffer("cos", freqs.cos(), persistent=False)
-        self.register_buffer("sin", freqs.sin(), persistent=False)
+        cos = freqs.cos()
+        sin = freqs.sin()
+        if register:
+            self.cos = cos
+            self.sin = sin
+        else:
+            self.register_buffer("cos", cos, persistent=False)
+            self.register_buffer("sin", sin, persistent=False)
+
+    def recompute_buffers(self) -> None:
+        """Recompute non-persistent RoPE buffers (e.g. after meta materialisation)."""
+        device = self.cos.device if self.cos.numel() else torch.empty(0).device
+        self.register_buffer("cos", self._compute(device)[0], persistent=False)
+        self.register_buffer("sin", self._compute(device)[1], persistent=False)
+
+    def _compute(self, device: torch.device) -> Tuple[Tensor, Tensor]:
+        inv_freq = 1.0 / (
+            self.theta ** (torch.arange(0, self.head_dim, 2, device=device).float() / self.head_dim)
+        )
+        t = torch.arange(self.max_seq_len, device=device).float()
+        freqs = torch.outer(t, inv_freq)
+        return freqs.cos(), freqs.sin()
     
     def forward(self, seq_len: int, offset: int = 0) -> Tuple[Tensor, Tensor]:
         """Get cos/sin for given sequence length and offset."""
@@ -154,6 +180,22 @@ class GroupedQueryAttention(nn.Module):
         self.register_buffer(
             "causal_mask",
             torch.tril(torch.ones(config.max_sequence_length, config.max_sequence_length, dtype=torch.bool)),
+            persistent=False,
+        )
+
+    def recompute_causal_mask(self) -> None:
+        """Recompute the non-persistent causal mask (e.g. after meta init)."""
+        device = self.causal_mask.device if hasattr(self, "causal_mask") else torch.empty(0).device
+        self.register_buffer(
+            "causal_mask",
+            torch.tril(
+                torch.ones(
+                    self.config.max_sequence_length,
+                    self.config.max_sequence_length,
+                    dtype=torch.bool,
+                    device=device,
+                )
+            ),
             persistent=False,
         )
     
@@ -295,6 +337,10 @@ class TopKRouter(nn.Module):
         # For load balancing loss
         self.register_buffer("expert_counts", torch.zeros(self.num_experts), persistent=False)
         self.register_buffer("total_tokens", torch.zeros(1), persistent=False)
+
+    def reset_counters(self) -> None:
+        self.expert_counts.zero_()
+        self.total_tokens.zero_()
     
     def forward(self, x: Tensor) -> Tuple[Tensor, Tensor, Tensor]:
         """
