@@ -1,0 +1,36 @@
+# Converted CodeParrot-small-multi -> KS AMC V1 Looping Flash config
+# Vocab and tokenizer match codeparrot/codeparrot-small-multi (32768)
+hidden_size: 768
+num_attention_heads: 12
+num_kv_heads: 12
+head_dim: 64
+num_prefix_blocks: 4
+num_recurrent_blocks: 4
+num_suffix_blocks: 4
+num_recurrent_iterations: 2
+num_routed_experts: 4
+num_shared_experts: 1
+top_k: 2
+expert_capacity_factor: 1.25
+router_jitter_noise: 0.01
+mlp_ratio: 4.0
+mlp_hidden_size: 3072
+activation: gelu_fast
+norm_type: layernorm
+norm_eps: 1.0e-05
+rope_theta: 100000.0
+rope_scaling: null
+attention_dropout: 0.0
+use_qk_norm: false
+use_bias: true
+use_rope: false
+use_learned_positions: true
+use_embedding_norm: false
+vocab_size: 32768
+max_sequence_length: 1024
+initializer_range: 0.02
+tie_word_embeddings: true
+router_aux_loss_coef: 0.01
+z_loss_coef: 0.001
+gradient_checkpointing: false
+compute_dtype: float32
