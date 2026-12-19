@@ -46,6 +46,14 @@ class RMSNorm(nn.Module):
         return x.to(dtype)
 
 
+def make_norm(config: KSAMCV1Config, hidden_size: Optional[int] = None) -> nn.Module:
+    """Create the configured normalization layer (RMSNorm by default)."""
+    size = hidden_size if hidden_size is not None else config.hidden_size
+    if getattr(config, "norm_type", "rmsnorm").lower() == "layernorm":
+        return nn.LayerNorm(size, eps=config.norm_eps)
+    return RMSNorm(size, config.norm_eps)
+
+
 def apply_rotary_emb(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     """Apply rotary embeddings to query/key tensors."""
     # x: [batch, seq_len, num_heads, head_dim]
@@ -120,16 +128,17 @@ class GroupedQueryAttention(nn.Module):
         self.num_kv_groups = self.num_heads // self.num_kv_heads
         
         # Projections
-        self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=False)
-        self.k_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=False)
-        self.v_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=False)
-        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=False)
+        proj_bias = getattr(config, "use_bias", False)
+        self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=proj_bias)
+        self.k_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=proj_bias)
+        self.v_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=proj_bias)
+        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=proj_bias)
         
         # QK-Norm
         self.use_qk_norm = config.use_qk_norm
         if self.use_qk_norm:
-            self.q_norm = RMSNorm(self.head_dim, config.norm_eps)
-            self.k_norm = RMSNorm(self.head_dim, config.norm_eps)
+            self.q_norm = make_norm(config, self.head_dim)
+            self.k_norm = make_norm(config, self.head_dim)
         
         # RoPE
         self.rotary = RotaryEmbedding(
@@ -151,8 +160,8 @@ class GroupedQueryAttention(nn.Module):
     def forward(
         self,
         x: Tensor,
-        cos: Tensor,
-        sin: Tensor,
+        cos: Optional[Tensor],
+        sin: Optional[Tensor],
         attention_mask: Optional[Tensor] = None,
         kv_cache: Optional[Tuple[Tensor, Tensor]] = None,
     ) -> Tuple[Tensor, Optional[Tuple[Tensor, Tensor]]]:
@@ -168,17 +177,19 @@ class GroupedQueryAttention(nn.Module):
             q = self.q_norm(q)
             k = self.k_norm(k)
         
-        # Apply RoPE
-        q = apply_rotary_emb(q, cos, sin)
-        k = apply_rotary_emb(k, cos, sin)
+        # Apply RoPE (when enabled)
+        if cos is not None and sin is not None:
+            q = apply_rotary_emb(q, cos, sin)
+            k = apply_rotary_emb(k, cos, sin)
         
         # Handle KV cache for inference
-        if kv_cache is not None:
+        has_kv_cache = kv_cache is not None
+        if has_kv_cache:
             k_cache, v_cache = kv_cache
             k = torch.cat([k_cache, k], dim=1)
             v = torch.cat([v_cache, v], dim=1)
-            # Update cache
-            kv_cache = (k, v)
+        # Cache stores unrepeated K/V before GQA expansion.
+        new_kv_cache = (k, v)
         
         # Repeat KV heads for GQA
         if self.num_kv_groups > 1:
@@ -201,6 +212,12 @@ class GroupedQueryAttention(nn.Module):
                 attention_mask = attention_mask[:, None, None, :]
             elif attention_mask.dim() == 3:
                 attention_mask = attention_mask[:, None, :, :]
+        elif has_kv_cache:
+            # Decode/prefill with cached keys: queries attend to all valid keys.
+            past_len = kv_seq_len - seq_len
+            rows = torch.arange(seq_len, device=x.device)[:, None]
+            cols = torch.arange(kv_seq_len, device=x.device)[None, :]
+            attention_mask = (cols <= (rows + past_len))[None, None, :, :]
         else:
             # Causal mask
             attention_mask = self.causal_mask[:seq_len, :kv_seq_len]
@@ -222,26 +239,45 @@ class GroupedQueryAttention(nn.Module):
         # Output projection
         output = self.o_proj(attn_output)
         
-        return output, kv_cache
+        return output, new_kv_cache
 
 
 class Expert(nn.Module):
-    """Single expert network (SwiGLU MLP)."""
+    """Single expert network (SwiGLU MLP by default, GELU MLP supported for conversion)."""
     
     def __init__(self, config: KSAMCV1Config):
         super().__init__()
         self.config = config
-        
-        # SwiGLU: gate + up projection, then down projection
-        self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.mlp_hidden_size, bias=False)
-        self.down_proj = nn.Linear(config.mlp_hidden_size, config.hidden_size, bias=False)
-        self.act = SwiGLU()
+        self.activation = (getattr(config, "activation", "swiglu") or "swiglu").lower()
+        expert_bias = getattr(config, "use_bias", False)
+
+        if self.activation == "swiglu":
+            # SwiGLU: gate + up projection, then down projection
+            self.gate_up_proj = nn.Linear(config.hidden_size, 2 * config.mlp_hidden_size, bias=expert_bias)
+            self.down_proj = nn.Linear(config.mlp_hidden_size, config.hidden_size, bias=expert_bias)
+            self.act = SwiGLU()
+        else:
+            # GELU / standard MLP layout used for faithful CodeParrot conversion.
+            self.up_proj = nn.Linear(config.hidden_size, config.mlp_hidden_size, bias=expert_bias)
+            self.down_proj = nn.Linear(config.mlp_hidden_size, config.hidden_size, bias=expert_bias)
+            self.act = None
     
     def forward(self, x: Tensor) -> Tensor:
-        x = self.gate_up_proj(x)
-        x = self.act(x)
-        x = self.down_proj(x)
-        return x
+        if hasattr(self, "gate_up_proj"):
+            x = self.gate_up_proj(x)
+            x = self.act(x)
+            return self.down_proj(x)
+
+        x = self.up_proj(x)
+        if self.activation in ("gelu", "gelu_new", "gelu_fast", "gelu_pytorch_tanh"):
+            x = F.gelu(x, approximate="tanh")
+        elif self.activation == "relu":
+            x = F.relu(x)
+        elif self.activation in ("silu", "swish"):
+            x = F.silu(x)
+        else:
+            x = F.gelu(x)
+        return self.down_proj(x)
 
 
 class TopKRouter(nn.Module):
@@ -400,11 +436,11 @@ class TransformerBlock(nn.Module):
         
         # Attention
         self.attention = GroupedQueryAttention(config, layer_idx)
-        self.attn_norm = RMSNorm(config.hidden_size, config.norm_eps)
+        self.attn_norm = make_norm(config)
         
         # MoE
         self.moe = MoELayer(config)
-        self.moe_norm = RMSNorm(config.hidden_size, config.norm_eps)
+        self.moe_norm = make_norm(config)
         
         # Residual scaling (for deep models)
         self.residual_scale = nn.Parameter(torch.ones(1))
@@ -455,9 +491,13 @@ class KSAMCV1Model(nn.Module):
         
         # Embeddings
         self.tok_emb = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.emb_norm = RMSNorm(config.hidden_size, config.norm_eps)
-        
-        # Positional embeddings (RoPE handled in attention)
+        self.emb_norm = make_norm(config) if getattr(config, "use_embedding_norm", True) else None
+
+        # Positional embeddings (RoPE handled in attention, or learned positions)
+        if getattr(config, "use_learned_positions", False):
+            self.pos_emb = nn.Embedding(config.max_sequence_length, config.hidden_size)
+        else:
+            self.pos_emb = None
         
         # Prefix blocks (not recurrent)
         self.prefix_blocks = nn.ModuleList([
@@ -479,7 +519,7 @@ class KSAMCV1Model(nn.Module):
         ])
         
         # Final norm
-        self.final_norm = RMSNorm(config.hidden_size, config.norm_eps)
+        self.final_norm = make_norm(config)
         
         # Output head
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
@@ -502,8 +542,10 @@ class KSAMCV1Model(nn.Module):
                 torch.nn.init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
             torch.nn.init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
-        elif isinstance(module, RMSNorm):
+        elif isinstance(module, (RMSNorm, nn.LayerNorm)):
             torch.nn.init.ones_(module.weight)
+            if module.bias is not None:
+                torch.nn.init.zeros_(module.bias)
     
     def forward(
         self,
@@ -513,28 +555,54 @@ class KSAMCV1Model(nn.Module):
         use_cache: bool = False,
         return_aux_loss: bool = True,
         return_router_logits: bool = False,
+        position_offset: int = 0,
     ) -> KSAMCV1Output:
         """
         Args:
             input_ids: [batch, seq_len]
             attention_mask: [batch, seq_len] (1 for real tokens, 0 for padding)
-            kv_cache: List of (k_cache, v_cache) for each layer
+            kv_cache: List of (k_cache, v_cache) for each effective layer
             use_cache: Whether to return updated kv_cache
             return_aux_loss: Whether to compute and return MoE aux loss
             return_router_logits: Whether to return router logits
+            position_offset: Starting position (used with KV cache or learned positions)
         """
         batch_size, seq_len = input_ids.shape
         
-        # RoPE cos/sin
-        cos, sin = self.recurrent_blocks[0].attention.rotary(seq_len)
+        # RoPE cos/sin (or disable RoPE for converted models using learned positions)
+        if getattr(self.config, "use_rope", True):
+            if self.recurrent_blocks:
+                rotary = self.recurrent_blocks[0].attention.rotary
+            elif self.prefix_blocks:
+                rotary = self.prefix_blocks[0].attention.rotary
+            else:
+                rotary = self.suffix_blocks[0].attention.rotary
+            cos, sin = rotary(seq_len, offset=position_offset)
+        else:
+            cos, sin = None, None
         
         # Embeddings
         x = self.tok_emb(input_ids)
-        x = self.emb_norm(x)
+        if self.pos_emb is not None:
+            end_pos = position_offset + seq_len
+            if end_pos > self.config.max_sequence_length:
+                raise ValueError(
+                    f"Position {end_pos} exceeds max_sequence_length "
+                    f"{self.config.max_sequence_length}"
+                )
+            positions = torch.arange(position_offset, end_pos, device=input_ids.device)
+            x = x + self.pos_emb(positions)
+        if self.emb_norm is not None:
+            x = self.emb_norm(x)
         
         # Prepare KV cache
+        num_effective_layers = (
+            len(self.prefix_blocks)
+            + len(self.recurrent_blocks) * self.config.num_recurrent_iterations
+            + len(self.suffix_blocks)
+        )
         if kv_cache is None:
-            kv_cache = [None] * (len(self.prefix_blocks) + len(self.recurrent_blocks) + len(self.suffix_blocks))
+            kv_cache = [None] * num_effective_layers
         
         all_router_logits = [] if return_router_logits else None
         total_aux_loss = torch.tensor(0.0, device=x.device, dtype=x.dtype)
@@ -567,11 +635,6 @@ class KSAMCV1Model(nn.Module):
                 if return_aux_loss:
                     total_aux_loss = total_aux_loss + aux_loss
                 layer_idx += 1
-            # Reset layer_idx for next iteration to reuse same blocks
-            layer_idx -= len(self.recurrent_blocks)
-        
-        # Move past recurrent blocks for suffix
-        layer_idx += len(self.recurrent_blocks)
         
         # --- Suffix blocks (single pass) ---
         for block in self.suffix_blocks:
@@ -606,51 +669,70 @@ class KSAMCV1Model(nn.Module):
         top_p: float = 1.0,
         eos_token_id: Optional[int] = None,
     ) -> Tensor:
-        """Autoregressive generation."""
+        """Autoregressive generation with a per-effective-layer KV cache."""
         self.eval()
-        batch_size = input_ids.shape[0]
-        device = input_ids.device
-        
-        # Initialize KV cache
-        kv_cache = [None] * (len(self.prefix_blocks) + len(self.recurrent_blocks) + len(self.suffix_blocks))
-        
+        max_len = self.config.max_sequence_length
+        if input_ids.shape[1] >= max_len:
+            raise ValueError(
+                f"Prompt length {input_ids.shape[1]} leaves no room within "
+                f"max_sequence_length {max_len}"
+            )
+
+        # Initialize KV cache for effective depth (recurrent iterations included).
+        num_effective_layers = (
+            len(self.prefix_blocks)
+            + len(self.recurrent_blocks) * self.config.num_recurrent_iterations
+            + len(self.suffix_blocks)
+        )
+        kv_cache = [None] * num_effective_layers
+
         generated = input_ids
-        
+        next_input = input_ids
+        past_length = 0
+        max_new_tokens = min(int(max_new_tokens), max_len - input_ids.shape[1])
+
         for _ in range(max_new_tokens):
-            # Forward with cache
             outputs = self.forward(
-                generated[:, -1:] if generated.shape[1] > 1 else generated,
+                next_input,
                 kv_cache=kv_cache,
                 use_cache=True,
                 return_aux_loss=False,
+                position_offset=past_length,
             )
-            
-            logits = outputs.logits[:, -1, :] / temperature
-            
-            # Top-k filtering
-            if top_k is not None and top_k > 0:
-                v, _ = torch.topk(logits, min(top_k, logits.shape[-1]))
-                logits[logits < v[:, [-1]]] = -float('inf')
-            
-            # Top-p (nucleus) filtering
-            if top_p < 1.0:
-                sorted_logits, sorted_indices = torch.sort(logits, descending=True)
-                cumprobs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
-                sorted_indices_to_remove = cumprobs > top_p
-                sorted_indices_to_remove[:, 1:] = sorted_indices_to_remove[:, :-1].clone()
-                sorted_indices_to_remove[:, 0] = 0
-                indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
-                logits[indices_to_remove] = -float('inf')
-            
-            # Sample
-            probs = F.softmax(logits, dim=-1)
-            next_token = torch.multinomial(probs, num_samples=1)
-            
+            past_length += next_input.shape[1]
+
+            logits = outputs.logits[:, -1, :]
+            if temperature is not None and temperature > 0:
+                logits = logits / temperature
+
+                # Top-k filtering
+                if top_k is not None and top_k > 0:
+                    v, _ = torch.topk(logits, min(top_k, logits.shape[-1]))
+                    logits[logits < v[:, [-1]]] = -float('inf')
+
+                # Top-p (nucleus) filtering
+                if top_p < 1.0:
+                    sorted_logits, sorted_indices = torch.sort(logits, descending=True)
+                    cumprobs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+                    sorted_indices_to_remove = cumprobs > top_p
+                    sorted_indices_to_remove[:, 1:] = sorted_indices_to_remove[:, :-1].clone()
+                    sorted_indices_to_remove[:, 0] = 0
+                    indices_to_remove = sorted_indices_to_remove.scatter(
+                        1, sorted_indices, sorted_indices_to_remove
+                    )
+                    logits[indices_to_remove] = -float('inf')
+
+                probs = F.softmax(logits, dim=-1)
+                next_token = torch.multinomial(probs, num_samples=1)
+            else:
+                next_token = torch.argmax(logits, dim=-1, keepdim=True)
+
             generated = torch.cat([generated, next_token], dim=1)
-            
+
             if eos_token_id is not None and (next_token == eos_token_id).all():
                 break
-        
+            next_input = next_token
+
         return generated
     
     def num_parameters(self, count_embeddings: bool = True) -> int:
@@ -682,6 +764,8 @@ class KSAMCV1Model(nn.Module):
                 key = 'final_norm'
             elif 'emb_norm' in name:
                 key = 'emb_norm'
+            elif 'pos_emb' in name:
+                key = 'position_embeddings'
             else:
                 key = 'other'
             counts[key] = counts.get(key, 0) + param.numel()
