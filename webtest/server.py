@@ -56,6 +56,7 @@ class KSAMCEngine:
         self.model, self.config, ckpt = load_checkpoint(
             str(checkpoint_path), device="cpu"
         )
+        self.parameter_count = int(self.model.num_parameters())
         self.checkpoint_path = Path(ckpt.get("checkpoint_path", checkpoint_path))
         self.checkpoint_format = ckpt.get("checkpoint_format", "pytorch_pickle")
         self.load_report = ckpt.get("load_report", {})
@@ -83,7 +84,7 @@ class KSAMCEngine:
         self.lock = threading.Lock()
         print(
             f"KS AMC model loaded: {self.full_name} / {self.ai_name} | "
-            f"{self.model.num_parameters() / 1e6:.2f}M params, "
+            f"{self.parameter_count / 1e6:.2f}M params, "
             f"step {self.step}, vocab {self.tokenizer.get_vocab_size()}, "
             f"context {self.max_context}, effective_depth {self.config.effective_depth}, "
             f"format {self.checkpoint_format}, "
@@ -216,7 +217,7 @@ class ChatHandler(SimpleHTTPRequestHandler):
                 "mode": "code" if self.engine.is_code_model else "chat",
                 "checkpoint": str(self.engine.checkpoint_path),
                 "step": self.engine.step,
-                "parameters": self.engine.model.num_parameters(),
+                "parameters": self.engine.parameter_count,
                 "effective_depth": self.engine.config.effective_depth,
                 "vocab_size": self.engine.config.vocab_size,
                 "converted_from": self.engine.conversion.get("source_repo"),
