@@ -90,6 +90,7 @@ def verify_checkpoint(
     report["resolved_checkpoint"] = str(path)
     is_safetensors = path.suffix == ".safetensors"
     metadata: dict = {}
+    conversion_report = None
 
     if is_safetensors:
         from ks_loopmoe.checkpoint import read_safetensors_metadata
@@ -152,7 +153,6 @@ def verify_checkpoint(
         report["model_config"] = model_config
 
         report_path = path.parent / "conversion_report.json"
-        conversion_report = None
         if report_path.exists():
             try:
                 conversion_report = _load_json(report_path)
@@ -206,6 +206,9 @@ def verify_checkpoint(
                     "reference_cosine_similarity": conversion_report.get(
                         "reference_validation", {}
                     ).get("cosine_similarity"),
+                    "checkpoint_sha256": conversion_report.get("checkpoint", {}).get(
+                        "sha256"
+                    ),
                 }
             except Exception as exc:  # noqa: BLE001
                 add("conversion_report", False, path=str(report_path), error=str(exc))
@@ -233,19 +236,17 @@ def verify_checkpoint(
                 file_sha256_ok=integrity.get("file_sha256_ok"),
                 errors=integrity.get("errors", []),
             )
-            if (
-                integrity.get("passed")
-                and metadata.get("conversion", {}).get("source_weights_sha256")
-                and (path.parent / "integrity.json").exists()
-            ):
-                manifest = _load_json(path.parent / "integrity.json")
+            reported_sha = (conversion_report or {}).get("checkpoint", {}).get(
+                "sha256"
+            )
+            if integrity.get("passed") and reported_sha:
+                manifest_path = path.parent / INTEGRITY_NAME
+                manifest = _load_json(manifest_path)
                 add(
-                    "integrity_manifest_sha_matches_report",
-                    manifest.get("checkpoint_sha256")
-                    == metadata.get("conversion", {}).get("checkpoint_sha256")
-                    if metadata.get("conversion", {}).get("checkpoint_sha256")
-                    else True,
-                    note="manifest header read",
+                    "checkpoint_sha256_matches_conversion_report",
+                    manifest.get("checkpoint_sha256") == reported_sha,
+                    expected=reported_sha,
+                    manifest=manifest.get("checkpoint_sha256"),
                 )
         except Exception as exc:  # noqa: BLE001
             add("integrity_sha256", False, error=str(exc))
