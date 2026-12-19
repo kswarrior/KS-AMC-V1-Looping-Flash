@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -558,6 +559,42 @@ class GenerationTests(unittest.TestCase):
         )
         self.assertEqual(result["tokens_generated"], 8)
         self.assertGreater(len(result["continuation"].strip()), 0)
+
+    @unittest.skipUnless(
+        CONVERTED_CHECKPOINT.exists(),
+        "Converted CodeParrot safetensors checkpoint not present",
+    )
+    def test_verify_checkpoint_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            json_out = Path(tmp) / "verify.json"
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "verify_checkpoint.py"),
+                    "--checkpoint",
+                    str(CONVERTED_CHECKPOINT.parent),
+                    "--skip-tokenizer",
+                    "--skip-model",
+                    "--threads",
+                    "2",
+                    "--json-out",
+                    str(json_out),
+                    "--quiet",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("RESULT: PASSED", proc.stdout)
+            report = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertTrue(report["passed"])
+            names = {check["name"] for check in report["checks"]}
+            self.assertIn("integrity_sha256", names)
+            self.assertIn("conversion_report", names)
+            self.assertIn("config_sidecar_matches_metadata", names)
 
 
 if __name__ == "__main__":
