@@ -91,52 +91,41 @@ class InferenceServer:
         input_ids = self.encode(prompt)
         input_ids = torch.tensor([input_ids], device=self.device, dtype=torch.long)
         
-        # Generate
+        # Generate using manual generation (model.generate returns Tensor, not string)
         generated = input_ids
         
-        # Use model's generate method if available, otherwise manual
-        if hasattr(self.model, 'generate'):
-            generated = self.model.generate(
-                input_ids,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
-            )
-        else:
-            # Manual generation
-            for _ in range(max_new_tokens):
-                outputs = self.model(generated)
-                logits = outputs.logits[:, -1, :] / temperature
-                
-                # Top-k filtering
-                if top_k > 0:
-                    v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
-                    logits[logits < v[:, [-1]]] = -float('inf')
-                
-                # Top-p filtering
-                if top_p < 1.0:
-                    sorted_logits, sorted_indices = torch.sort(logits, descending=True)
-                    cumprobs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
-                    sorted_indices_to_remove = cumprobs > top_p
-                    sorted_indices_to_remove[:, 1:] = sorted_indices_to_remove[:, :-1].clone()
-                    sorted_indices_to_remove[:, 0] = 0
-                    indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
-                    logits[indices_to_remove] = -float('inf')
-                
-                # Repetition penalty
-                if self.repetition_penalty != 1.0:
-                    for i in range(generated.size(0)):
-                        for token_id in set(generated[i].tolist()):
-                            logits[i, token_id] /= self.repetition_penalty
-                
-                probs = F.softmax(logits, dim=-1)
-                next_token = torch.multinomial(probs, num_samples=1)
-                generated = torch.cat([generated, next_token], dim=1)
-                
-                # Stop on EOS
-                if next_token.item() == self.tokenizer.eos_id():
-                    break
+        for _ in range(max_new_tokens):
+            outputs = self.model(generated)
+            logits = outputs.logits[:, -1, :] / temperature
+            
+            # Top-k filtering
+            if top_k > 0:
+                v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
+                logits[logits < v[:, [-1]]] = -float('inf')
+            
+            # Top-p filtering
+            if top_p < 1.0:
+                sorted_logits, sorted_indices = torch.sort(logits, descending=True)
+                cumprobs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+                sorted_indices_to_remove = cumprobs > top_p
+                sorted_indices_to_remove[:, 1:] = sorted_indices_to_remove[:, :-1].clone()
+                sorted_indices_to_remove[:, 0] = 0
+                indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
+                logits[indices_to_remove] = -float('inf')
+            
+            # Repetition penalty
+            if self.repetition_penalty != 1.0:
+                for i in range(generated.size(0)):
+                    for token_id in set(generated[i].tolist()):
+                        logits[i, token_id] /= self.repetition_penalty
+            
+            probs = F.softmax(logits, dim=-1)
+            next_token = torch.multinomial(probs, num_samples=1)
+            generated = torch.cat([generated, next_token], dim=1)
+            
+            # Stop on EOS
+            if next_token.item() == self.tokenizer.eos_id:
+                break
         
         # Decode only new tokens
         new_tokens = generated[0, input_ids.size(1):].tolist()
