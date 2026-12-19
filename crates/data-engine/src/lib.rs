@@ -98,6 +98,9 @@ pub fn run_pipeline(config: DataEngineConfig) -> Result<()> {
     let documents = language_id::identify(documents, &config)?;
     tracing::info!("Language identification complete");
     
+    // Clone for provenance (will be moved into tokenization)
+    let documents_for_provenance = documents.clone();
+    
     // Stage 6: Tokenization
     let tokenized = tokenization::tokenize(documents, &config)?;
     tracing::info!("Tokenized {} documents", tokenized.len());
@@ -107,7 +110,7 @@ pub fn run_pipeline(config: DataEngineConfig) -> Result<()> {
     tracing::info!("Shard writing complete");
     
     // Stage 8: Provenance metadata
-    provenance::write_manifest_jsonl(&documents, &config, &std::collections::HashMap::new())?;
+    provenance::write_manifest_jsonl(&documents_for_provenance, &config, &std::collections::HashMap::new())?;
     tracing::info!("Manifest written");
     
     Ok(())

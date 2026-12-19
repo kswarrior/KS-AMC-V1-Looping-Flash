@@ -16,7 +16,7 @@ use tracing::{info, warn};
 /// - Attention masks: contiguous u8 [num_sequences * sequence_length] 
 /// - Doc indices: contiguous i32 [num_sequences * sequence_length]
 
-const MAGIC: [u8; 8] = *b"KSLOOPMOE";
+const MAGIC: [u8; 9] = *b"KSLOOPMOE";
 const VERSION: u32 = 1;
 
 #[derive(Debug)]
