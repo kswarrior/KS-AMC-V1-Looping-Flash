@@ -134,15 +134,16 @@ class KSAMCEngine:
         if re.fullmatch(r"(?:how are you(?: doing)?|how'?s it going|how are things)", lowered):
             return "I'm ready to help with your code! Send me a function signature or snippet to continue."
         if re.fullmatch(
-            r"(?:who are you|what are you|what'?s your name|what is your name|"
-            r"introduce yourself|tell me about yourself)",
+            r"(?:what(?:'s|s| is)?\s+your\s+name|what\s+are\s+you\s+called|"
+            r"(?:tell me|say)\s+your\s+name|your\s+name(?:\s+is)?|name)(?:\s+please)?",
             lowered,
         ):
-            return (
-                "I'm KS AMC Flash — KS AMC V1 Looping Flash, a 337.72M-parameter "
-                "looped Mixture-of-Experts model converted from CodeParrot and "
-                "running locally on CPU. I specialize in code completion and generation."
-            )
+            return "My name is KS AMC Flash."
+        if re.fullmatch(
+            r"(?:who are you|what are you|introduce yourself|tell me about yourself)",
+            lowered,
+        ):
+            return "I'm KS AMC Flash, a local code-completion model."
         if re.fullmatch(
             r"(?:what can you do|what do you do|help|capabilities|what are your capabilities)",
             lowered,
