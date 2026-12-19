@@ -4,10 +4,12 @@ Training utilities for KS AMC V1 Looping Flash.
 
 import os
 import math
+import re
+import signal
 import time
 import json
 from dataclasses import dataclass, asdict
-from typing import Optional, Dict, Any, Iterator, Tuple
+from typing import Optional, Dict, Any, Iterator, Tuple, List
 from pathlib import Path
 
 import torch
@@ -18,8 +20,24 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader, IterableDataset
 from torch.amp import GradScaler, autocast
 
+from .checkpoint import (
+    INTEGRITY_NAME,
+    SAFETENSORS_NAME,
+    compute_file_sha256,
+    load_model_state_safetensors,
+    pack_state_to_safetensors,
+    resolve_checkpoint_path,
+    save_model_safetensors,
+    unpack_state_from_safetensors,
+)
+from .cpu import configure_cpu_threads
 from .model import KSAMCV1Model, KSAMCV1Output
 from .config import KSAMCV1Config
+from .optimizations import (
+    GaLoreAdamW,
+    configure_trainable_parameters,
+    inject_lora,
+)
 
 
 @dataclass
@@ -59,8 +77,26 @@ class TrainingConfig:
     wandb_project: Optional[str] = None
     wandb_run_name: Optional[str] = None
     
-    # Resume
+    # Resume / recovery
     resume_from: Optional[str] = None
+    auto_resume: bool = True
+    save_on_interrupt: bool = True
+
+    # Staged training (new components first, then experts/attention, then full)
+    stage: str = "full"
+    # Optional cumulative schedule mapping stage -> exclusive end step, e.g.
+    # {"new": 100, "experts": 500}; after the last entry the stage is "full".
+    stage_schedule: Optional[Dict[str, int]] = None
+
+    # Optimizer / memory optimizations
+    optimizer: str = "adamw"  # "adamw" or "galore"
+    galore_rank: int = 16
+    galore_update_proj_gap: int = 50
+    galore_scale: float = 0.25
+    lora_rank: int = 0
+    lora_alpha: float = 16.0
+    gradient_checkpointing: Optional[bool] = None
+    num_threads: int = 4
     
     # Data
     train_data_dir: str = "./data/train"
