@@ -224,29 +224,65 @@ def verify_checkpoint(
         report["time_seconds"] = round(time.time() - start, 3)
 
     if is_safetensors and not skip_integrity:
+        from ks_loopmoe.checkpoint import compute_file_sha256
+        import re
+
+        manifest_path = path.parent / INTEGRITY_NAME
+        step_match = re.search(r"model_step_(\d+)\.safetensors$", path.name)
+        training_state_path = (
+            path.parent / f"training_state_step_{int(step_match.group(1)):08d}.json"
+            if step_match
+            else None
+        )
         try:
-            integrity = verify_checkpoint_integrity(path, deep=True, raise_on_error=False)
-            add(
-                "integrity_sha256",
-                bool(integrity.get("passed")),
-                manifest=str(path.parent / INTEGRITY_NAME),
-                tensors_checked=integrity.get("tensors_checked"),
-                expected_tensor_count=integrity.get("expected_tensor_count"),
-                file_size_ok=integrity.get("file_size_ok"),
-                file_sha256_ok=integrity.get("file_sha256_ok"),
-                errors=integrity.get("errors", []),
-            )
-            reported_sha = (conversion_report or {}).get("checkpoint", {}).get(
-                "sha256"
-            )
-            if integrity.get("passed") and reported_sha:
-                manifest_path = path.parent / INTEGRITY_NAME
-                manifest = _load_json(manifest_path)
+            if manifest_path.exists():
+                integrity = verify_checkpoint_integrity(path, deep=True, raise_on_error=False)
                 add(
-                    "checkpoint_sha256_matches_conversion_report",
-                    manifest.get("checkpoint_sha256") == reported_sha,
-                    expected=reported_sha,
-                    manifest=manifest.get("checkpoint_sha256"),
+                    "integrity_sha256",
+                    bool(integrity.get("passed")),
+                    method="integrity_manifest",
+                    manifest=str(manifest_path),
+                    tensors_checked=integrity.get("tensors_checked"),
+                    expected_tensor_count=integrity.get("expected_tensor_count"),
+                    file_size_ok=integrity.get("file_size_ok"),
+                    file_sha256_ok=integrity.get("file_sha256_ok"),
+                    errors=integrity.get("errors", []),
+                )
+                reported_sha = (conversion_report or {}).get("checkpoint", {}).get(
+                    "sha256"
+                )
+                if integrity.get("passed") and reported_sha:
+                    manifest = _load_json(manifest_path)
+                    add(
+                        "checkpoint_sha256_matches_conversion_report",
+                        manifest.get("checkpoint_sha256") == reported_sha,
+                        expected=reported_sha,
+                        manifest=manifest.get("checkpoint_sha256"),
+                    )
+            elif training_state_path is not None and training_state_path.exists():
+                state = _load_json(training_state_path)
+                size_ok = path.stat().st_size == int(
+                    state.get("model_size_bytes", -1)
+                )
+                actual_sha = compute_file_sha256(path)
+                sha_ok = actual_sha == state.get("model_sha256")
+                add(
+                    "integrity_sha256",
+                    bool(size_ok and sha_ok),
+                    method="training_state",
+                    state_json=str(training_state_path),
+                    file_size_ok=bool(size_ok),
+                    file_sha256_ok=bool(sha_ok),
+                    model_sha256=actual_sha,
+                )
+            else:
+                add(
+                    "integrity_sha256",
+                    False,
+                    error=(
+                        f"Integrity manifest not found: {manifest_path} "
+                        "(and no matching training_state_step_*.json)"
+                    ),
                 )
         except Exception as exc:  # noqa: BLE001
             add("integrity_sha256", False, error=str(exc))
@@ -530,11 +566,13 @@ def main() -> int:
                 extra = " (skipped)"
             elif "error" in check:
                 extra = f" - {check['error']}"
-            elif check["name"] == "integrity_sha256":
+            elif check["name"] == "integrity_sha256" and check.get("method") == "integrity_manifest":
                 extra = (
                     f" ({check.get('tensors_checked')}/"
                     f"{check.get('expected_tensor_count')} tensors)"
                 )
+            elif check["name"] == "integrity_sha256" and check.get("method") == "training_state":
+                extra = " (training state SHA-256)"
             elif check["name"] == "model_load" and "parameter_count" in check:
                 extra = (
                     f" ({check.get('tensors_loaded')} tensors, "

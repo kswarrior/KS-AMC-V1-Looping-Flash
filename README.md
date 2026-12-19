@@ -231,6 +231,48 @@ directory. The WebUI defaults remain the tiny TinyStories chat checkpoint
 (`checkpoints/ks_amc_tinystories.pt` + root `tokenizer.json`), and that legacy
 `.pt` checkpoint remains loadable/generatable.
 
+### Standalone Checkpoint Verification
+
+`scripts/verify_checkpoint.py` validates a converted checkpoint without the
+training pipeline. It checks path resolution, embedded/sidecar metadata and
+identity, config consistency, conversion-report cross-checks, the SHA-256
+integrity manifest (or training-state SHA-256 for staged training checkpoints),
+tokenizer vocabulary/EOS, tensor-by-tensor model load, tied embeddings,
+parameter count, weight finiteness, and an optional deterministic generation
+smoke test. It exits non-zero if any check fails.
+
+```bash
+python scripts/verify_checkpoint.py \
+  --checkpoint checkpoints/ks_amc_flash_codeparrot \
+  --generate --max-new-tokens 8 --threads 4 \
+  --json-out checkpoints/ks_amc_flash_codeparrot/verify_report.json
+```
+
+Use `--skip-integrity`, `--skip-tokenizer`, or `--skip-model` to shorten runs
+during development.
+
+### Conversion Memory Stages (Measured)
+
+Peak conversion/validation/inference RSS is 3132.9 MB (25% of the 12 GB budget):
+
+| Stage | Current RSS (MB) | Peak RSS (MB) |
+|-------|------------------|---------------|
+| Source mmap loaded | 306.8 | 306.6 |
+| Meta model materialized | 420.1 | 419.7 |
+| Weights mapped layer-by-layer | 1920.2 | 1962.2 |
+| Integrity hashes computed | 1928.2 | 2207.9 |
+| Source mmap released | 1715.7 | 2207.9 |
+| Validation complete | 1844.7 | 2555.2 |
+| Safetensors saved | 1844.7 | 2555.2 |
+| Integrity verified | 1844.8 | 3132.9 |
+| Model freed before reload | 559.4 | 3132.9 |
+| Inference complete | 1681.2 | 3132.9 |
+
+Float32 inference after load uses ~1658 MB RSS (1726.7 MB with integrity
+verification); dynamic INT8 drops post-quantization RSS to ~986-1050 MB.
+Staged training with gradient checkpointing on the `new` stage stays well
+under the 12 GB budget for 16-token sequences on 4 CPU cores.
+
 ### Staged Freezing, LoRA, GaLore, and Recovery
 
 Pretrained weights are frozen initially; only new router/residual parameters
