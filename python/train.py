@@ -87,7 +87,7 @@ def main():
     is_main = rank == 0
     
     if is_main:
-        print(f"KS LoopMoE Training")
+        print(f"KS AMC V1 Looping Flash Training")
         print(f"  Device: {device}")
         print(f"  Rank: {rank}/{world_size}")
         print(f"  Torch: {torch.__version__}")
