@@ -15,16 +15,24 @@ import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import torch
-import torch.nn.functional as F
-
 ROOT = Path(__file__).parent.parent
 if str(ROOT / "python") not in sys.path:
     sys.path.insert(0, str(ROOT / "python"))
 
-from ks_loopmoe.config import KSAMCV1Config
-from ks_loopmoe.model import create_model
+# Set thread environment before importing torch.
+from ks_loopmoe.cpu import configure_cpu_threads, set_cpu_env
+
+_pre = argparse.ArgumentParser(add_help=False)
+_pre.add_argument("--threads", type=int, default=4)
+_pre_args, _ = _pre.parse_known_args()
+set_cpu_env(_pre_args.threads)
+
+import torch
+import torch.nn.functional as F
 from tokenizers import Tokenizer
+
+from ks_loopmoe.inference import load_checkpoint, load_tokenizer
+from ks_loopmoe.quantization import quantize_dynamic_int8
 
 PORT = 8080
 DIRECTORY = Path(__file__).parent
@@ -35,7 +43,7 @@ DEFAULT_TOKENIZER = ROOT / "tokenizer.json"
 class KSAMCEngine:
     """Loads a KS AMC V1 checkpoint and generates replies/code on CPU."""
 
-    def __init__(self, checkpoint_path=None, tokenizer_path=None):
+    def __init__(self, checkpoint_path=None, tokenizer_path=None, int8=False, keep_lm_head_fp32=False):
         checkpoint_path = Path(checkpoint_path or os.environ.get("KS_CHECKPOINT") or DEFAULT_CHECKPOINT)
         tokenizer_path = Path(tokenizer_path or os.environ.get("KS_TOKENIZER") or DEFAULT_TOKENIZER)
         if not checkpoint_path.exists():
@@ -45,23 +53,27 @@ class KSAMCEngine:
             )
 
         print(f"Loading KS AMC checkpoint: {checkpoint_path}", flush=True)
-        ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        self.checkpoint_path = checkpoint_path
+        self.model, self.config, ckpt = load_checkpoint(
+            str(checkpoint_path), device="cpu"
+        )
+        self.checkpoint_path = Path(ckpt.get("checkpoint_path", checkpoint_path))
+        self.checkpoint_format = ckpt.get("checkpoint_format", "pytorch_pickle")
+        self.load_report = ckpt.get("load_report", {})
         self.step = int(ckpt.get("step", 0))
         identity = ckpt.get("identity", {})
         self.full_name = identity.get("full_name", "KS AMC V1 Looping Flash")
         self.ai_name = identity.get("ai_name", "KS AMC Flash")
         self.conversion = ckpt.get("conversion", {})
-        self.config = KSAMCV1Config(**ckpt["model_config"])
-        self.model = create_model(self.config, device=torch.device("cpu"))
-        self.model.load_state_dict(ckpt["model"])
-        self.model.eval()
+        self.quantized_int8 = bool(int8)
+        self.int8_report = None
+        if int8:
+            exclude = ("lm_head",) if keep_lm_head_fp32 else ()
+            self.model, self.int8_report = quantize_dynamic_int8(
+                self.model, exclude_names=exclude, inplace=True
+            )
         if tokenizer_path.is_dir():
             tokenizer_path = tokenizer_path / "tokenizer.json"
-        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        self.eos_id = self.tokenizer.token_to_id("<|endoftext|>")
-        if self.eos_id is None:
-            self.eos_id = self.tokenizer.token_to_id("</s>")
+        self.tokenizer, self.eos_id = load_tokenizer(str(tokenizer_path))
         self.max_context = self.config.max_sequence_length
         self.is_code_model = (
             ckpt.get("format") == "ks_amc_v1_loopmoe"
@@ -74,7 +86,9 @@ class KSAMCEngine:
             f"{self.model.num_parameters() / 1e6:.2f}M params, "
             f"step {self.step}, vocab {self.tokenizer.get_vocab_size()}, "
             f"context {self.max_context}, effective_depth {self.config.effective_depth}, "
-            f"mode {'code' if self.is_code_model else 'chat'}",
+            f"format {self.checkpoint_format}, "
+            f"mode {'code' if self.is_code_model else 'chat'}"
+            + (f", dynamic INT8 ({self.int8_report['quantized_linear_count']} layers)" if self.int8_report else ""),
             flush=True,
         )
 
@@ -206,6 +220,8 @@ class ChatHandler(SimpleHTTPRequestHandler):
                 "effective_depth": self.engine.config.effective_depth,
                 "vocab_size": self.engine.config.vocab_size,
                 "converted_from": self.engine.conversion.get("source_repo"),
+                "checkpoint_format": self.engine.checkpoint_format,
+                "int8": self.engine.quantized_int8,
             })
             return
         if self.path in ("/", "/index.html"):
@@ -276,15 +292,29 @@ def main():
     parser = argparse.ArgumentParser(description="KS AMC V1 Chat WebUI server")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=PORT)
-    parser.add_argument("--checkpoint", default=None, help="Path to KS AMC checkpoint .pt")
+    parser.add_argument(
+        "--checkpoint",
+        default=None,
+        help="Path to KS AMC checkpoint (.safetensors, .pt, or checkpoint directory)",
+    )
     parser.add_argument("--tokenizer", default=None, help="Path to tokenizer.json or tokenizer directory")
     parser.add_argument("--threads", type=int, default=4, help="CPU threads for inference")
+    parser.add_argument("--int8", action="store_true", help="Dynamic INT8 quantize Linear layers")
+    parser.add_argument(
+        "--keep-lm-head-fp32",
+        action="store_true",
+        help="With --int8, keep lm_head in float32",
+    )
     args = parser.parse_args()
 
-    if args.threads > 0:
-        torch.set_num_threads(args.threads)
+    configure_cpu_threads(args.threads)
     print("Initializing KS AMC V1 Chat WebUI...", flush=True)
-    engine = KSAMCEngine(args.checkpoint, args.tokenizer)
+    engine = KSAMCEngine(
+        args.checkpoint,
+        args.tokenizer,
+        int8=args.int8,
+        keep_lm_head_fp32=args.keep_lm_head_fp32,
+    )
     ChatHandler.engine = engine
 
     server = ThreadingHTTPServer((args.host, args.port), ChatHandler)
