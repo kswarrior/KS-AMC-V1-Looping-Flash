@@ -14,6 +14,7 @@ pub mod provenance;
 pub mod config;
 
 use anyhow::Result;
+use rayon::prelude::*;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
