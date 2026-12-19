@@ -84,7 +84,7 @@ pub fn run_pipeline(config: DataEngineConfig) -> Result<()> {
     
     // Stage 4: Exact deduplication
     let documents = if config.dedup_exact {
-        deduplication::exact_dedup(documents)?
+        deduplication::exact_dedup(&documents)?
     } else {
         documents
     };
@@ -92,7 +92,7 @@ pub fn run_pipeline(config: DataEngineConfig) -> Result<()> {
     
     // Stage 5: Near-deduplication (MinHash LSH)
     let documents = if config.dedup_minhash {
-        deduplication::minhash_dedup(documents, &config)?
+        deduplication::minhash_dedup(&documents, &config)?
     } else {
         documents
     };
@@ -107,7 +107,7 @@ pub fn run_pipeline(config: DataEngineConfig) -> Result<()> {
     tracing::info!("Shard writing complete");
     
     // Stage 8: Provenance metadata
-    provenance::write_manifest(&config)?;
+    provenance::write_manifest_jsonl(&documents, &config, &std::collections::HashMap::new())?;
     tracing::info!("Manifest written");
     
     Ok(())

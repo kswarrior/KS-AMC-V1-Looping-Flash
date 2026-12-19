@@ -63,7 +63,7 @@ fn pack_best_fit(documents: Vec<TokenizedDocument>, sequence_length: usize) -> V
         
         if doc_len >= seq_capacity {
             // Document is longer than sequence - split it
-            let mut remaining = doc_tokens;
+            let mut remaining: &[u32] = doc_tokens;
             while !remaining.is_empty() {
                 let take = std::cmp::min(remaining.len(), seq_capacity - current_seq.len());
                 current_seq.extend_from_slice(&remaining[..take]);

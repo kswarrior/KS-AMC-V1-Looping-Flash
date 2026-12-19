@@ -74,12 +74,14 @@ fn tokenize_document(
         }
     }
     
+    let num_tokens = tokens.len();
+    
     Ok(TokenizedDocument {
         tokens,
         language: doc.language,
         language_confidence: doc.language_confidence,
         script: doc.script,
-        num_tokens: tokens.len(),
+        num_tokens,
         hash: doc.hash,
         source_url: doc.source_url,
         license: doc.license,
