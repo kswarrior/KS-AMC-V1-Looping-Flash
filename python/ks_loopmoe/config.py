@@ -8,8 +8,8 @@ import yaml
 
 
 @dataclass
-class LoopMoEConfig:
-    """Configuration for the Looped Mixture-of-Experts Transformer."""
+class KSAMCV1Config:
+    """Configuration for the KS AMC V1 Looping Flash Transformer."""
     
     # Model dimensions
     hidden_size: int = 512
@@ -90,11 +90,11 @@ class LoopMoEConfig:
         return asdict(self)
     
     @classmethod
-    def from_dict(cls, d: dict) -> "LoopMoEConfig":
+    def from_dict(cls, d: dict) -> "KSAMCV1Config":
         return cls(**d)
     
     @classmethod
-    def from_yaml(cls, path: str) -> "LoopMoEConfig":
+    def from_yaml(cls, path: str) -> "KSAMCV1Config":
         with open(path, "r") as f:
             data = yaml.safe_load(f)
         return cls.from_dict(data)
