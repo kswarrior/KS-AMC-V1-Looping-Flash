@@ -74,6 +74,64 @@ impl LoopMoETokenizer {
     pub fn id_to_token(&self, id: u32) -> Option<String> {
         self.tokenizer.id_to_token(id)
     }
+    
+    /// Train a new tokenizer from text files
+    pub fn train_from_files(
+        input_files: &[impl AsRef<Path>],
+        vocab_size: usize,
+        output_path: &str,
+    ) -> Result<()> {
+        println!("Training tokenizer on {} files...", input_files.len());
+        
+        // Create BPE model
+        let bpe = BPE::default();
+        let mut tokenizer = TkTokenizer::new(bpe);
+        
+        // Normalizer
+        let normalizer = NormalizerSequence::new(vec![Box::new(NFC)]);
+        tokenizer.with_normalizer(normalizer);
+        
+        // Pre-tokenizer
+        let pre_tokenizer = ByteLevel::default();
+        tokenizer.with_pre_tokenizer(PreTokenizerWrapper::ByteLevel(pre_tokenizer));
+        
+        // Trainer
+        let mut trainer = BpeTrainer::builder()
+            .vocab_size(vocab_size)
+            .min_frequency(2)
+            .show_progress(true)
+            .special_tokens(vec![
+                "<|bos|>".into(),
+                "<|eos|>".into(),
+                "<|pad|>".into(),
+                "<|unk|>".into(),
+                "<|mask|>".into(),
+            ])
+            .build();
+        
+        // Convert input files to strings
+        let file_paths: Vec<String> = input_files
+            .iter()
+            .map(|p| p.as_ref().to_string_lossy().to_string())
+            .collect();
+        
+        // Train from files
+        tokenizer.train(file_paths, &mut trainer)?;
+        
+        // Save
+        tokenizer.save(output_path, false)?;
+        
+        println!("Tokenizer saved to {}", output_path);
+        println!("Vocab size: {}", tokenizer.get_vocab_size(true));
+        
+        // Test
+        let test_text = "Hello, world! This is a test.";
+        let encoding = tokenizer.encode(test_text, true).unwrap();
+        println!("Test encoding: {:?}", encoding.get_tokens());
+        println!("Test IDs: {:?}", encoding.get_ids());
+        
+        Ok(())
+    }
 }
 
 #[cfg(test)]
