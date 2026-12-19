@@ -227,7 +227,14 @@ def worker_train_opt(args) -> dict:
 
     # --- Gradient checkpointing: exact gradient check on new components ---
     configure_trainable_parameters(model, "new")
+    # TopKRouter copies jitter_noise from config at construction time, so
+    # disable it on every router module as well as the config.
     old_jitter = float(getattr(model.config, "router_jitter_noise", 0.0))
+    old_module_jitter = {}
+    for name, module in model.named_modules():
+        if hasattr(module, "jitter_noise"):
+            old_module_jitter[name] = module.jitter_noise
+            module.jitter_noise = 0.0
     model.config.router_jitter_noise = 0.0
     model.train()
 
@@ -235,6 +242,7 @@ def worker_train_opt(args) -> dict:
         model.gradient_checkpointing = checkpointing
         model.reinitialize_non_persistent_buffers()
         model.zero_grad(set_to_none=True)
+        torch.manual_seed(1234)
         t0 = time.time()
         out = model(input_ids, return_aux_loss=False)
         loss = F.cross_entropy(out.logits.view(-1, config.vocab_size), target_ids.view(-1))
@@ -254,17 +262,23 @@ def worker_train_opt(args) -> dict:
         ((grads_off[k] - grads_on[k]).abs().max().item() if k in grads_on else float("inf"))
         for k in grads_off
     )
+    missing_grads = sorted(set(grads_off) ^ set(grads_on))
     grad_ckpt = {
         "loss_no_checkpoint": loss_off,
         "loss_with_checkpoint": loss_on,
         "loss_abs_diff": abs(loss_off - loss_on),
         "grad_tensors_compared": len(grads_off),
+        "grad_tensors_missing": missing_grads,
         "grad_max_abs_diff": float(grad_max_diff),
-        "gradients_exact_match": grad_max_diff == 0.0,
+        "gradients_exact_match": grad_max_diff == 0.0 and not missing_grads,
         "forward_backward_seconds_no_checkpoint": round(time_off, 3),
         "forward_backward_seconds_checkpoint": round(time_on, 3),
         "time_overhead_ratio": round(time_on / max(time_off, 1e-9), 3),
-        "note": "Tracks router/residual grads through all checkpointed blocks; activation memory is traded for recompute time.",
+        "note": (
+            "Tracks all trainable router/residual grads through every checkpointed "
+            "block with router jitter disabled; activation memory is traded for "
+            "recompute time."
+        ),
     }
     model.gradient_checkpointing = False
     model.zero_grad(set_to_none=True)
@@ -331,6 +345,9 @@ def worker_train_opt(args) -> dict:
     }
 
     model.config.router_jitter_noise = old_jitter
+    for name, module in model.named_modules():
+        if name in old_module_jitter:
+            module.jitter_noise = old_module_jitter[name]
     return {
         "mode": "train_opt",
         "memory_after_load": memory_after_load,
