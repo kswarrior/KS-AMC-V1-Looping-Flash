@@ -117,6 +117,7 @@
       border-radius: 16px;
       line-height: 1.5;
       word-wrap: break-word;
+      white-space: pre-wrap;
     }
 
     .message.user .bubble {
@@ -310,6 +311,7 @@
     const sendBtn = document.getElementById('send');
 
     let isGenerating = false;
+    const history = [];
 
     function addMessage(role, content, isSystem = false) {
       const div = document.createElement('div');
@@ -368,27 +370,31 @@
       const typingDiv = showTyping();
 
       try {
-        // Simulate API call - replace with actual endpoint
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text })
+          body: JSON.stringify({ message: text, history })
         });
 
         typingDiv.remove();
 
+        let data = {};
+        try {
+          data = await response.json();
+        } catch (_) {}
+
         if (response.ok) {
-          const data = await response.json();
-          addMessage('assistant', data.response || data.message || 'No response');
+          const reply = data.response || data.message || 'No response';
+          history.push({ role: 'user', content: text });
+          history.push({ role: 'assistant', content: reply });
+          if (history.length > 24) history.splice(0, history.length - 24);
+          addMessage('assistant', reply);
         } else {
-          addMessage('system', `Error: ${response.status} ${response.statusText}`, true);
+          addMessage('system', `Error: ${data.error || response.status + ' ' + response.statusText}`, true);
         }
       } catch (err) {
         typingDiv.remove();
-        // Demo mode - echo back
-        setTimeout(() => {
-          addMessage('assistant', `Echo: ${text}\n\n[Demo mode - connect to /api/chat endpoint for real responses]`);
-        }, 500);
+        addMessage('system', `Connection error: ${err.message || err}`, true);
       } finally {
         isGenerating = false;
         sendBtn.disabled = false;
