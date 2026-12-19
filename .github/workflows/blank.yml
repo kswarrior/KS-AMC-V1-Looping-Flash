@@ -79,8 +79,15 @@ jobs:
           cloudflared --version
 
       - name: Start OpenCode Web UI
+        env:
+          OPENCODE_PASSWORD: ${{ secrets.OPENCODE_PASSWORD }}
         run: |
           set -e
+
+          if [ -z "${OPENCODE_PASSWORD:-}" ]; then
+            echo "ERROR: OPENCODE_PASSWORD secret is missing."
+            exit 1
+          fi
 
           rm -f /tmp/opencode.log
           rm -f /tmp/opencode.pid
@@ -98,7 +105,9 @@ jobs:
           READY=0
 
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:7070/ > /dev/null 2>&1; then
+            if curl -fsS \
+              -u "opencode:${OPENCODE_PASSWORD}" \
+              http://127.0.0.1:7070/ > /dev/null 2>&1; then
               READY=1
               break
             fi
@@ -118,7 +127,8 @@ jobs:
             exit 1
           fi
 
-          echo "OpenCode Web UI is running on port 7070."
+          echo "OpenCode server is running on port 7070."
+          echo "Authentication enabled."
 
       # ==========================================
       # TWO SEPARATE CLOUDFLARE QUICK TUNNELS
@@ -217,7 +227,6 @@ jobs:
           # Port 7070: OpenCode
           OPENCODE_TUNNEL_URL="$(start_quick_tunnel opencode 7070)"
 
-          # Export both URLs to subsequent workflow steps.
           echo "PANEL_TUNNEL_URL=${PANEL_TUNNEL_URL}" >> "$GITHUB_ENV"
           echo "OPENCODE_TUNNEL_URL=${OPENCODE_TUNNEL_URL}" >> "$GITHUB_ENV"
 
@@ -230,7 +239,6 @@ jobs:
           echo "$OPENCODE_TUNNEL_URL"
           echo "=========================================="
 
-          # GitHub Actions Summary
           {
             echo "## Cloudflare Quick Tunnels"
             echo ""
@@ -240,6 +248,9 @@ jobs:
             echo "| OpenCode | 7070 | ${OPENCODE_TUNNEL_URL} |"
             echo ""
             echo "Both tunnels are running independently."
+            echo ""
+            echo "OpenCode authentication username: opencode"
+            echo "OpenCode password: configured through GitHub Secrets."
           } >> "$GITHUB_STEP_SUMMARY"
 
       # ==========================================
@@ -501,7 +512,6 @@ jobs:
                     "$RELEASE_TAG" \
                     --target "$(git rev-parse HEAD)" \
                     --title "$RELEASE_TITLE" \
-                    --target "$(git rev-parse HEAD)" \
                     --generate-notes \
                     >/dev/null 2>&1 || true
                 fi
@@ -548,7 +558,7 @@ jobs:
             kill "$(cat /tmp/opencode.pid)" 2>/dev/null || true
           fi
 
-          pkill -f "opencode serve" 2>/dev/null || true
+          pkill -f '[o]pencode serve' 2>/dev/null || true
 
       - name: Stop Cloudflare Tunnels
         if: always()
