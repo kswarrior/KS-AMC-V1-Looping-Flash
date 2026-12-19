@@ -79,18 +79,18 @@ fn main() -> anyhow::Result<()> {
     
     match args.command {
         Command::Train { input, output, vocab_size } => {
-            let texts = read_input_files(&input)?;
-            LoopMoETokenizer::train_from_iterator(texts, vocab_size, &output)?;
-            println!("Tokenizer trained and saved to {}", output.display());
+            eprintln!("Note: Tokenizer training is done in Python. Use the Python training script.");
+            eprintln!("Run: python -m ks_loopmoe.tokenizer train --input <files> --output {} --vocab-size {}", output.display(), vocab_size);
+            std::process::exit(1);
         }
         Command::Encode { tokenizer, text, no_special } => {
-            let tk = LoopMoETokenizer::from_file(&tokenizer)?;
+            let tk = LoopMoETokenizer::from_file(tokenizer.to_str().unwrap())?;
             let tokens = tk.encode(&text, !no_special);
             println!("Tokens: {:?}", tokens);
             println!("IDs: {}", tokens.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(" "));
         }
         Command::Decode { tokenizer, tokens, skip_special } => {
-            let tk = LoopMoETokenizer::from_file(&tokenizer)?;
+            let tk = LoopMoETokenizer::from_file(tokenizer.to_str().unwrap())?;
             let ids: Vec<u32> = tokens.split_whitespace()
                 .map(|s| s.parse().unwrap())
                 .collect();
@@ -98,7 +98,7 @@ fn main() -> anyhow::Result<()> {
             println!("Decoded: {}", text);
         }
         Command::Info { tokenizer } => {
-            let tk = LoopMoETokenizer::from_file(&tokenizer)?;
+            let tk = LoopMoETokenizer::from_file(tokenizer.to_str().unwrap())?;
             println!("Vocab size: {}", tk.vocab_size());
             println!("BOS: {} ({})", tk.bos_id(), tk.id_to_token(tk.bos_id()).unwrap_or_default());
             println!("EOS: {} ({})", tk.eos_id(), tk.id_to_token(tk.eos_id()).unwrap_or_default());
@@ -109,18 +109,4 @@ fn main() -> anyhow::Result<()> {
     }
     
     Ok(())
-}
-
-fn read_input_files(paths: &[PathBuf]) -> anyhow::Result<impl Iterator<Item = String>> {
-    let all_lines: Vec<String> = paths.iter()
-        .flat_map(|p| {
-            std::fs::read_to_string(p)
-                .unwrap_or_default()
-                .lines()
-                .map(|l| l.to_string())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    
-    Ok(all_lines.into_iter())
 }
