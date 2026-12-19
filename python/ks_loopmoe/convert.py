@@ -270,6 +270,8 @@ def convert_weights(
         mapped_source_keys.add("lm_head.weight")
     wte = wte_raw.float()
     del wte_raw
+    copy("tok_emb.weight", wte)
+    del wte
 
     wpe = source_state["transformer.wpe.weight"].float()
     if wpe.shape[0] != config.max_sequence_length:
