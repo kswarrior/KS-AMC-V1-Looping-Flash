@@ -104,8 +104,10 @@ impl LoopMoETokenizer {
             ])
             .build();
         
-        tokenizer.train_from_iterator(texts, &mut trainer)?;
-        tokenizer.save(output_path, false)?;
+        // Convert iterator to vector for training
+        let text_vec: Vec<String> = texts.collect();
+        tokenizer.train(text_vec.into_iter(), &mut trainer)?;
+        tokenizer.save(output_path, false).map_err(|e| anyhow::anyhow!("{}", e))?;
         
         Ok(())
     }
