@@ -233,7 +233,7 @@ def _get_shard_sequences(shard_file: Path) -> int:
 
 
 # For compatibility with training.py
-ShardedDataset = LoopMoEDataset
+ShardedDataset = KSAMCV1Dataset
 
 
 if __name__ == "__main__":
