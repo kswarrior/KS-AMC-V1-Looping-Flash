@@ -59,7 +59,7 @@ def cleanup_distributed():
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train KS LoopMoE")
+    parser = argparse.ArgumentParser(description="Train KS AMC V1 Looping Flash")
     parser.add_argument("--config", type=str, default="small", help="Config name or path to YAML")
     parser.add_argument("--data-dir", type=str, default="./data", help="Data directory")
     parser.add_argument("--checkpoint-dir", type=str, default="./checkpoints", help="Checkpoint directory")
