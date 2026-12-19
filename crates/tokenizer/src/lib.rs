@@ -46,7 +46,7 @@ impl LoopMoETokenizer {
     
     pub fn decode(&self, tokens: &[u32], skip_special: bool) -> String {
         let ids: Vec<u32> = tokens.iter().map(|&x| x as u32).collect();
-        self.tokenizer.decode(ids, skip_special).unwrap()
+        self.tokenizer.decode(&ids, skip_special).unwrap()
     }
     
     pub fn vocab_size(&self) -> usize {

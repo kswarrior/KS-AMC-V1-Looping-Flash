@@ -180,7 +180,7 @@ pub fn write_shards(
         }
         
         let shard_sequences = &packed[start..end];
-        let shard_path = sharding_config.output_dir.join(format!("shard_{:05d}.bin", shard_id));
+        let shard_path = sharding_config.output_dir.join(format!("shard_{:05}.bin", shard_id));
         
         let mut writer = ShardWriter::create(
             &shard_path,
@@ -223,7 +223,7 @@ fn write_auxiliary_files(
         }
         
         // Write attention mask
-        let mask_path = config.output_dir.join(format!("mask_{:05d}.bin", shard_id));
+        let mask_path = config.output_dir.join(format!("mask_{:05}.bin", shard_id));
         let mut mask_file = BufWriter::new(File::create(&mask_path)?);
         for seq_idx in start..end {
             for &mask in &attention_masks[seq_idx] {
@@ -233,7 +233,7 @@ fn write_auxiliary_files(
         mask_file.flush()?;
         
         // Write doc indices
-        let doc_path = config.output_dir.join(format!("docidx_{:05d}.bin", shard_id));
+        let doc_path = config.output_dir.join(format!("docidx_{:05}.bin", shard_id));
         let mut doc_file = BufWriter::new(File::create(&doc_path)?);
         for seq_idx in start..end {
             for &idx in &doc_indices[seq_idx] {
