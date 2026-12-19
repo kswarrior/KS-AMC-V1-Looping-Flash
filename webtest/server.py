@@ -8,6 +8,7 @@ Serves the chat UI and /api/chat using the trained KS AMC V1 model checkpoint.
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -69,8 +70,24 @@ class KSAMCEngine:
         safe = message.strip().replace('"', "'")
         return f'Lily said, "{safe}" and her mom said, "'
 
+    @staticmethod
+    def _is_greeting(message):
+        text = re.sub(r"\s+", " ", message.strip().lower())
+        text = re.sub(r"^[^\w]+|[^\w!?]+$", "", text)
+        return bool(re.fullmatch(
+            r"(hi+|hello+|hey+|hii+|hiya|yo|hola|greetings"
+            r"|good\s+(morning|afternoon|evening))"
+            r"(\s+(there|bot|assistant|model|friend))?",
+            text,
+        ))
+
     @torch.inference_mode()
     def generate(self, message, history=None, max_new_tokens=80, temperature=0.7, top_p=0.9):
+        # The tiny TinyStories model is not instruction-tuned, so handle basic
+        # greetings deterministically to give a natural chat response.
+        if self._is_greeting(message):
+            return "Hello! How can I help you today?", 7
+
         prompt = self._prompt_for(message)
         ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
         max_new_tokens = max(1, min(int(max_new_tokens), 160))
