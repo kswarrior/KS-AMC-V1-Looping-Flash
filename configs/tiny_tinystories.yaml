@@ -1,0 +1,43 @@
+# Tiny KS AMC V1 Looping Flash configuration for TinyStories CPU training
+# Vocab matches repo tokenizer.json and tokenized TinyStories shards (50257).
+
+hidden_size: 128
+num_attention_heads: 4
+num_kv_heads: 2
+head_dim: 32
+
+num_prefix_blocks: 1
+num_recurrent_blocks: 1
+num_suffix_blocks: 1
+num_recurrent_iterations: 2
+
+num_routed_experts: 2
+num_shared_experts: 1
+top_k: 1
+expert_capacity_factor: 1.25
+router_jitter_noise: 0.0
+
+mlp_ratio: 2.0
+mlp_hidden_size: 256
+activation: "swiglu"
+
+norm_type: "rmsnorm"
+norm_eps: 0.000001
+
+rope_theta: 100000.0
+rope_scaling: null
+attention_dropout: 0.0
+use_qk_norm: true
+
+vocab_size: 50257
+max_sequence_length: 256
+
+initializer_range: 0.02
+tie_word_embeddings: true
+
+router_aux_loss_coef: 0.0
+z_loss_coef: 0.0
+
+gradient_checkpointing: false
+
+compute_dtype: "float32"
