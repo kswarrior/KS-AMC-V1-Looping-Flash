@@ -165,7 +165,7 @@ fn normalize_whitespace(content: &str, min_line_len: usize, max_line_len: usize)
         if trimmed.is_empty() {
             blank_count += 1;
             if blank_count <= 2 {
-                result.push("");
+                result.push(String::new());
             }
             continue;
         }
@@ -178,9 +178,9 @@ fn normalize_whitespace(content: &str, min_line_len: usize, max_line_len: usize)
         
         if trimmed.len() > max_line_len {
             let truncated: String = trimmed.chars().take(max_line_len).collect();
-            result.push(&truncated);
+            result.push(truncated);
         } else {
-            result.push(trimmed);
+            result.push(trimmed.to_string());
         }
     }
     
