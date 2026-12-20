@@ -96,7 +96,11 @@ def get_stop_token_ids(tokenizer: Any, tokenizer_path: Optional[str] = None) -> 
 
 
 def load_chat_tokenizer(tokenizer_path: str) -> Any:
-    """Load the official Qwen2.5 ``AutoTokenizer`` with its chat template."""
+    """Load the official Hugging Face ``AutoTokenizer`` with its chat template.
+
+    Used for Qwen2.5 and Gemma-4-derived checkpoints whose canonical chat
+    template is shipped with the tokenizer files.
+    """
     from transformers import AutoTokenizer
 
     path = Path(tokenizer_path)
@@ -166,6 +170,25 @@ def _encode(tokenizer: Any, text: str, *, add_special_tokens: bool = False) -> L
 
 def _decode(tokenizer: Any, ids: Sequence[int], *, skip_special_tokens: bool = True) -> str:
     return tokenizer.decode(list(ids), skip_special_tokens=skip_special_tokens)
+
+
+# Gemma 4 native tool calls use special tokens as structural syntax.  A plain
+# ``skip_special_tokens=True`` decode removes them (and the string delimiters),
+# corrupting the call before ``parse_tool_calls`` can see it.  Keep these
+# markers while stripping every other control token for display/parsing.
+GEMMA_TOOL_MARKERS = ("<|tool_call>", "<tool_call|>", '<|"|>')
+
+
+def decode_chat_visible(tokenizer: Any, ids: Sequence[int]) -> str:
+    """Decode generated ids while preserving Gemma native tool-call syntax."""
+    specials = list(getattr(tokenizer, "all_special_tokens", []) or [])
+    if any(marker in specials for marker in GEMMA_TOOL_MARKERS):
+        text = tokenizer.decode(list(ids), skip_special_tokens=False)
+        for token in sorted(specials, key=len, reverse=True):
+            if token and token not in GEMMA_TOOL_MARKERS:
+                text = text.replace(token, "")
+        return text
+    return tokenizer.decode(list(ids), skip_special_tokens=True)
 
 
 def fit_messages_to_budget(
@@ -292,7 +315,7 @@ def generate_chat(
     new_ids = [int(x) for x in output_ids[0, len(ids):].tolist()]
     # Strip trailing stop tokens from the visible continuation.
     visible_ids = [x for x in new_ids if x not in set(stop_token_ids)]
-    continuation = _decode(tokenizer, visible_ids, skip_special_tokens=True)
+    continuation = decode_chat_visible(tokenizer, visible_ids)
     return {
         "messages": prepared,
         "prompt_text": prompt_text,
@@ -367,7 +390,7 @@ def generate_chat_stream(
                 break
             gen_ids.append(token_id)
             yield {
-                "text": _decode(tokenizer, gen_ids, skip_special_tokens=True),
+                "text": decode_chat_visible(tokenizer, gen_ids),
                 "done": False,
             }
     finally:
@@ -376,7 +399,7 @@ def generate_chat_stream(
 
     elapsed = time.time() - start
     yield {
-        "text": _decode(tokenizer, gen_ids, skip_special_tokens=True),
+        "text": decode_chat_visible(tokenizer, gen_ids),
         "done": True,
         "messages": prepared,
         "prompt_text": prompt_text,
@@ -932,6 +955,7 @@ def parse_tool_calls(
         "raw_blocks": blocks,
         "used_tool_call_tags": bool(used_tags and not raw_json_fallback),
         "raw_json_fallback": bool(raw_json_fallback),
+        "tool_call_format": "qwen_xml",
     }
 
 
@@ -987,5 +1011,6 @@ def generate_with_tools(
         "tool_errors": parsed["errors"],
         "tool_used_tags": parsed["used_tool_call_tags"],
         "tool_raw_json_fallback": parsed["raw_json_fallback"],
+        "tool_call_format": parsed.get("tool_call_format"),
         "tool_results": tool_results,
     }
