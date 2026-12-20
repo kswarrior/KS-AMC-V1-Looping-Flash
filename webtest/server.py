@@ -2,8 +2,9 @@
 """
 Chat web server for the KS AMC V1 Looping Flash WebUI.
 
-Serves the chat UI and /api/chat using a KS AMC V1 checkpoint. Supports both
-the tiny TinyStories chat model and the converted CodeParrot code model.
+Serves the chat UI and /api/chat using a KS AMC V1 checkpoint. Supports the
+tiny TinyStories chat model, the converted CodeParrot code model, and Qwen-derived
+KS AMC checkpoints with official chat-template, structured-JSON, and tool calls.
 """
 
 import argparse
@@ -32,6 +33,12 @@ import torch
 import torch.nn.functional as F
 from tokenizers import Tokenizer
 
+from ks_loopmoe.chat import (
+    generate_chat,
+    generate_structured_json,
+    generate_with_tools,
+    load_chat_tokenizer,
+)
 from ks_loopmoe.inference import load_checkpoint, load_tokenizer
 from ks_loopmoe.quantization import quantize_dynamic_int8
 
