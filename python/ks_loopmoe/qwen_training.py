@@ -360,6 +360,10 @@ def export_trained_serving_checkpoint(
             "parameter_count": parameter_count,
             "parameter_count_million": round(parameter_count / 1e6, 3),
             "trained_export": True,
+            "note": (
+                "Base conversion structure measurements are inherited; "
+                "parameter_count is updated for this LoRA-merged export."
+            ),
             "passed": True,
         }
     )

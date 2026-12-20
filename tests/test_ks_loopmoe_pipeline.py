@@ -948,7 +948,7 @@ class TrainedServingExportTests(unittest.TestCase):
                 base_conversion_report=base_conversion_report,
             )
             self.assertTrue(report["integrity_verification"]["passed"])
-            self.assertEqual(report["parameter_count"], cfg.num_parameters_estimate)
+            self.assertEqual(report["parameter_count"], expected_parameter_count)
             self.assertFalse(
                 any("lora_A" in name or "lora_B" in name for name, _ in model.named_parameters())
             )
