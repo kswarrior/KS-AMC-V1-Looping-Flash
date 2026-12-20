@@ -208,11 +208,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-code", type=int, default=1600)
     parser.add_argument("--max-tools", type=int, default=1893)
     parser.add_argument("--max-json", type=int, default=1241)
+    parser.add_argument(
+        "--max-general",
+        type=int,
+        default=1500,
+        help="Natural-language Alpaca examples; prevents forgetting general chat",
+    )
     parser.add_argument("--max-tokens", type=int, default=128)
     parser.add_argument("--min-tokens", type=int, default=12)
     parser.add_argument("--max-code-tokens", type=int, default=160)
     parser.add_argument("--max-tool-tokens", type=int, default=768)
     parser.add_argument("--max-json-tokens", type=int, default=384)
+    parser.add_argument("--max-general-tokens", type=int, default=256)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--skip-behavior", action="store_true")
