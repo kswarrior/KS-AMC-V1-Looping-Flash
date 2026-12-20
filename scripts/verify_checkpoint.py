@@ -61,6 +61,7 @@ def verify_checkpoint(
     max_new_tokens: int = 8,
     prompt: str = "def hello_world():",
     threads: int = 4,
+    overlay_dir: str | None = None,
 ) -> dict:
     """Run all verification checks and return a JSON-serialisable report."""
     from ks_loopmoe.checkpoint import (
@@ -344,6 +345,13 @@ def verify_checkpoint(
                 vocab_size=config.vocab_size,
             )
 
+    raw_config_dict = metadata.get("model_config") or metadata.get("config") or {}
+    is_gemma4 = isinstance(raw_config_dict, dict) and bool(raw_config_dict.get("gemma4"))
+    gemma4_chat_tok = None
+    if is_gemma4:
+        report["architecture"] = "gemma4_looping_flash"
+        report["converted_from"] = (metadata.get("conversion") or {}).get("source_repo")
+
     if not skip_tokenizer:
         tok_path = Path(tokenizer) if tokenizer else (
             path.parent if path.parent.is_dir() else path.parent
@@ -407,13 +415,279 @@ def verify_checkpoint(
     else:
         add("tokenizer", True, skipped=True)
 
+    if is_gemma4 and not skip_tokenizer:
+        from ks_loopmoe.chat import (
+            get_stop_token_ids,
+            load_chat_tokenizer,
+            normalize_messages,
+        )
+
+        tok_dir = Path(tokenizer) if tokenizer else path.parent
+        if tok_dir.is_file():
+            tok_dir = tok_dir.parent
+        try:
+            gemma4_chat_tok = load_chat_tokenizer(str(tok_dir))
+            rendered = gemma4_chat_tok.apply_chat_template(
+                normalize_messages([{"role": "user", "content": "def hello_world():"}]),
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            stop_ids = get_stop_token_ids(gemma4_chat_tok, tokenizer_path=str(tok_dir))
+
+            def _special_exists(name: str) -> bool:
+                try:
+                    tid = gemma4_chat_tok.convert_tokens_to_ids(name)
+                    return (
+                        isinstance(tid, int)
+                        and tid >= 0
+                        and gemma4_chat_tok.convert_ids_to_tokens(tid) == name
+                    )
+                except Exception:
+                    return False
+
+            markers_ok = all(
+                _special_exists(name)
+                for name in ("<|tool_call>", "<tool_call|>", '<|"|>')
+            )
+            template_ok = bool(
+                "<|turn>model" in rendered
+                and "<turn|>" in rendered
+                and "<bos>" in rendered
+                and markers_ok
+                and stop_ids
+            )
+            add(
+                "gemma4_chat_template",
+                template_ok,
+                tokenizer=str(tok_dir),
+                rendered_chars=len(rendered),
+                rendered_prefix=rendered[:160],
+                stop_token_ids=stop_ids,
+                tool_markers_present=markers_ok,
+            )
+        except Exception as exc:  # noqa: BLE001
+            add("gemma4_chat_template", False, tokenizer=str(tok_dir), error=str(exc))
+
     if not skip_model:
-        from ks_loopmoe.checkpoint import load_safetensors_model
         from ks_loopmoe.inference import generate_text, load_checkpoint, load_tokenizer
         import torch
 
-        model = None
-        try:
+        if is_safetensors and is_gemma4:
+            from ks_loopmoe.gemma4_offload import OffloadedGemma4Engine
+            from ks_loopmoe.chat import decode_chat_visible
+
+            engine = None
+            try:
+                engine = OffloadedGemma4Engine(
+                    path.parent,
+                    dtype=torch.bfloat16,
+                    overlay_dir=overlay_dir,
+                )
+                engine_config = engine.config
+                tensors_loaded = len(engine.source_keys)
+                parameter_count = int(engine.parameter_count)
+                trainable_state = engine.trainable_state()
+                expected_count = report.get("expected_parameter_count")
+                count_ok = expected_count is None or parameter_count == expected_count
+                add(
+                    "model_load",
+                    bool(tensors_loaded > 0 and count_ok),
+                    loading="offloaded_gemma4_streaming",
+                    tensors_loaded=tensors_loaded,
+                    checkpoint_bytes=path.stat().st_size,
+                    parameter_count=parameter_count,
+                    expected_parameter_count=expected_count,
+                    parameter_count_matches=count_ok,
+                    trainable_parameters=int(trainable_state.total_params()),
+                    lora_rank=int(engine.lora_rank),
+                    cache_recurrent_blocks=bool(engine.cache_recurrent_blocks),
+                )
+
+                # Verify tied output projection explicitly: Gemma4 offload
+                # computes logits with the token embedding matrix and never
+                # allocates a separate lm_head weight.
+                add(
+                    "tied_embeddings",
+                    bool(engine_config.tie_word_embeddings),
+                    tied_via="tok_emb matrix used for output projection",
+                )
+
+                finite_report = engine.check_all_tensors_finite()
+                add(
+                    "all_weights_finite",
+                    bool(finite_report.get("passed")),
+                    tensors_checked=finite_report.get("tensors_checked"),
+                    bytes_checked=finite_report.get("bytes_checked"),
+                    nonfinite_count=len(finite_report.get("nonfinite_tensors", [])),
+                    nonfinite_tensors=finite_report.get("nonfinite_tensors", [])[:20],
+                )
+
+                if engine.overlay_meta is not None:
+                    overlay_meta = engine.overlay_meta
+                    report["serving_overlay"] = {
+                        "format": overlay_meta.get("format"),
+                        "lora_rank": overlay_meta.get("lora_rank"),
+                        "trainable_parameters": overlay_meta.get(
+                            "trainable_parameters"
+                        ),
+                        "base_checkpoint_sha256": overlay_meta.get(
+                            "base_checkpoint_sha256"
+                        ),
+                        "trainable_state_sha256": overlay_meta.get(
+                            "trainable_state_sha256"
+                        ),
+                        "training": overlay_meta.get("training"),
+                        "trainable_state_meta": engine.trainable_state_meta,
+                    }
+                    add(
+                        "serving_overlay",
+                        bool(
+                            overlay_meta.get("trainable_state_sha256")
+                            and overlay_meta.get("base_checkpoint_sha256")
+                        ),
+                        format=overlay_meta.get("format"),
+                        lora_rank=overlay_meta.get("lora_rank"),
+                        trainable_parameters=overlay_meta.get(
+                            "trainable_parameters"
+                        ),
+                        trainable_state_sha256=overlay_meta.get(
+                            "trainable_state_sha256"
+                        ),
+                        base_checkpoint_sha256=overlay_meta.get(
+                            "base_checkpoint_sha256"
+                        ),
+                        converted_from=overlay_meta.get("converted_from"),
+                        training=overlay_meta.get("training"),
+                    )
+
+                tokenizer_obj = None
+                eos_id = None
+                if not skip_tokenizer:
+                    try:
+                        tokenizer_obj, eos_id = load_tokenizer(
+                            str(Path(tokenizer)) if tokenizer else str(path.parent)
+                        )
+                    except Exception:  # noqa: BLE001 - optional for forward check
+                        tokenizer_obj = None
+                sample_ids: list[int] = []
+                if tokenizer_obj is not None:
+                    sample_ids = [
+                        int(i)
+                        for i in tokenizer_obj.encode(
+                            prompt, add_special_tokens=False
+                        ).ids[:8]
+                    ]
+                elif gemma4_chat_tok is not None:
+                    sample_ids = [
+                        int(i)
+                        for i in gemma4_chat_tok.encode(prompt, add_special_tokens=False)[:8]
+                    ]
+                if not sample_ids:
+                    sample_ids = [1, 2, 3, 4]
+                input_ids = torch.tensor([sample_ids], dtype=torch.long)
+                engine.eval()
+                forward_start = time.time()
+                with torch.inference_mode():
+                    logits, aux_loss, router_logits = engine.forward(
+                        input_ids, training=False, return_aux_loss=True
+                    )
+                forward_seconds = time.time() - forward_start
+                logits_finite = bool(torch.isfinite(logits).all().item())
+                forward_ok = (
+                    tuple(logits.shape)
+                    == (1, len(sample_ids), engine_config.vocab_size)
+                    and logits_finite
+                )
+                add(
+                    "forward_smoke",
+                    forward_ok,
+                    input_shape=list(input_ids.shape),
+                    logits_shape=list(logits.shape),
+                    logits_finite=logits_finite,
+                    logits_mean=round(float(logits.float().mean().item()), 6),
+                    logits_std=round(float(logits.float().std().item()), 6),
+                    aux_loss=round(float(aux_loss.float().item()), 6)
+                    if hasattr(aux_loss, "float")
+                    else float(aux_loss),
+                    router_logits_count=len(router_logits),
+                    time_seconds=round(forward_seconds, 3),
+                    peak_rss_mb=round(peak_rss_mb(), 1),
+                )
+
+                if generate:
+                    stop_ids_for_generation = (
+                        get_stop_token_ids(
+                            gemma4_chat_tok,
+                            tokenizer_path=str(
+                                Path(tokenizer).parent
+                                if tokenizer and Path(tokenizer).is_file()
+                                else (tokenizer or path.parent)
+                            ),
+                        )
+                        if gemma4_chat_tok is not None
+                        else ([int(eos_id)] if eos_id is not None else [])
+                    )
+                    gen_start = time.time()
+                    with torch.inference_mode():
+                        output_ids = engine.generate(
+                            input_ids,
+                            max_new_tokens=int(max_new_tokens),
+                            temperature=0.0,
+                            top_k=None,
+                            top_p=1.0,
+                            eos_token_id=stop_ids_for_generation or None,
+                        )
+                    gen_seconds = time.time() - gen_start
+                    new_ids = [
+                        int(x) for x in output_ids[0, len(sample_ids):].tolist()
+                    ]
+                    stop_set = set(stop_ids_for_generation)
+                    visible_ids = [x for x in new_ids if x not in stop_set]
+                    decode_tok = gemma4_chat_tok or tokenizer_obj
+                    if decode_tok is not None:
+                        try:
+                            continuation = decode_chat_visible(decode_tok, visible_ids)
+                            full_text = decode_chat_visible(
+                                decode_tok, sample_ids + visible_ids
+                            )
+                        except Exception:
+                            continuation = str(visible_ids)
+                            full_text = str(sample_ids + visible_ids)
+                    else:
+                        continuation = str(visible_ids)
+                        full_text = str(sample_ids + visible_ids)
+                    generation = {
+                        "prompt": prompt,
+                        "prompt_token_ids": sample_ids,
+                        "continuation": continuation,
+                        "full_text": full_text,
+                        "tokens_generated": len(new_ids),
+                        "new_token_ids": new_ids,
+                        "stop_token_ids": stop_ids_for_generation,
+                        "time_seconds": round(gen_seconds, 3),
+                        "tokens_per_second": round(
+                            len(new_ids) / max(gen_seconds, 1e-6), 2
+                        ),
+                    }
+                    add(
+                        "generation_smoke",
+                        bool(1 <= len(new_ids) <= int(max_new_tokens)),
+                        prompt=prompt,
+                        continuation=continuation,
+                        tokens_generated=len(new_ids),
+                        tokens_per_second=generation["tokens_per_second"],
+                        time_seconds=generation["time_seconds"],
+                        stop_token_ids=stop_ids_for_generation,
+                    )
+                    report["generation"] = generation
+            except Exception as exc:  # noqa: BLE001
+                add("model_load", False, error=str(exc))
+            finally:
+                if engine is not None:
+                    engine.close()
+        else:
+          model = None
+          try:
             if is_safetensors and config is not None:
                 model, load_report = load_safetensors_model(
                     path,
