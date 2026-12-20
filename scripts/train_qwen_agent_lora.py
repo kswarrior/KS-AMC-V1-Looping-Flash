@@ -406,6 +406,10 @@ def main() -> int:
         {} if args.skip_behavior else _behavior_suite(model, tokenizer, tokenizer_path)
     )
     updates = summarize_parameter_updates(trainable_before, model)
+    history = train_result.get("history", [])
+    train_loss_last = (
+        history[-1].get("loss") if history and isinstance(history[-1], dict) else None
+    )
 
     training_summary: Dict[str, Any] = {
         "run_started_utc": started_utc.isoformat(),
@@ -420,6 +424,7 @@ def main() -> int:
         "output_dir": str(output_dir),
         "export_dir": str(export_dir),
         "data": data_report,
+        "train_loss_last": train_loss_last,
         "training": {
             "objective": "assistant-token-only masked cross-entropy + MoE load-balancing aux loss",
             "stage": args.stage,
