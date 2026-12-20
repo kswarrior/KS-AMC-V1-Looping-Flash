@@ -501,6 +501,8 @@ def main() -> int:
         f"({export_report['checkpoint_size_bytes']} bytes)",
         flush=True,
     )
+    training_summary["export"] = export_report
+    _write_json(output_dir / "training_report.json", training_summary)
     return 0
 
 

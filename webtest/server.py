@@ -110,9 +110,10 @@ class KSAMCEngine:
             self.is_qwen_chat = detected_qwen
 
         if self.is_qwen_chat:
-            # The requested legacy tokenizer.json path is not applicable to
-            # Qwen checkpoints; use the checkpoint's official chat tokenizer.
-            if not str(tokenizer_path).endswith("tokenizer.json") or not tokenizer_path.exists():
+            # The default legacy tokenizer.json path is not applicable to
+            # Qwen checkpoints; use the checkpoint's official chat tokenizer
+            # unless an explicit tokenizer path was supplied.
+            if tokenizer_path == DEFAULT_TOKENIZER or not tokenizer_path.exists():
                 tokenizer_path = checkpoint_dir
             self.chat_tokenizer = load_chat_tokenizer(str(tokenizer_path))
             self.tokenizer_path = str(
