@@ -163,19 +163,38 @@ def sha256_file_range(
     return h.hexdigest()
 
 
-def tensor_sha256_from_safetensors_file(
-    path: str | os.PathLike[str],
+def _tensor_file_bytes(info: Dict[str, Any]) -> int:
+    numel = 1
+    for dim in info.get("shape", []):
+        numel *= int(dim)
+    return numel * _DTYPE_BYTES.get(info.get("dtype", "F32"), 4)
+
+
+def _hash_tensor_entry(
+    path: Path,
     header: Dict[str, Any],
     data_start: int,
     key: str,
+    handle=None,
 ) -> str:
-    """Hash one tensor from its safetensors file bytes (no materialisation)."""
-    from .streaming_safetensors import read_safetensors_header  # noqa: F401
-
+    """SHA-256 of one tensor, streaming large tensors from file bytes."""
     info = header[key]
-    begin, end = info["data_offsets"]
-    length = end - begin
-    return sha256_file_range(path, data_start + begin, length)
+    nbytes = _tensor_file_bytes(info)
+    if nbytes > LARGE_TENSOR_HASH_THRESHOLD:
+        begin, end = info["data_offsets"]
+        return sha256_file_range(path, data_start + begin, end - begin)
+    if handle is None:
+        from safetensors import safe_open
+
+        with safe_open(str(path), framework="pt", device="cpu") as f:
+            tensor = f.get_tensor(key)
+            digest = tensor_sha256(tensor)
+            del tensor
+        return digest
+    tensor = handle.get_tensor(key)
+    digest = tensor_sha256(tensor)
+    del tensor
+    return digest
 
 
 def build_integrity_manifest(
@@ -184,24 +203,30 @@ def build_integrity_manifest(
     source_info: Optional[Dict[str, Any]] = None,
     extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Compute a SHA-256 manifest for the safetensors file and every tensor."""
+    """Compute a SHA-256 manifest for the safetensors file and every tensor.
+
+    Large tensors are hashed from their contiguous file byte range so multi-GB
+    tables never need to be materialised in RAM.
+    """
+    from .streaming_safetensors import read_safetensors_header
+
     path = Path(checkpoint_path)
+    header, data_start = read_safetensors_header(path)
     tensor_hashes: Dict[str, Dict[str, Any]] = {}
     total_bytes = 0
     with safe_open(str(path), framework="pt", device="cpu") as f:
-        keys = list(f.keys())
+        keys = [k for k in f.keys() if k != "__metadata__"]
         for key in keys:
-            t = f.get_tensor(key)
-            size = t.numel() * t.element_size()
+            info = header[key]
+            size = _tensor_file_bytes(info)
             total_bytes += size
             tensor_hashes[key] = {
-                "sha256": tensor_sha256(t),
-                "shape": list(t.shape),
-                "dtype": str(t.dtype).replace("torch.", ""),
-                "numel": int(t.numel()),
+                "sha256": _hash_tensor_entry(path, header, data_start, key, handle=f),
+                "shape": list(info["shape"]),
+                "dtype": info["dtype"],
+                "numel": int(_numel_from_shape(info["shape"])),
                 "bytes": int(size),
             }
-            del t
     manifest = {
         "format": "ks_amc_v1_safetensors_integrity_v1",
         "checkpoint_file": path.name,
