@@ -102,12 +102,15 @@ def build_target_config(
     max_sequence_length: int = 4096,
     dtype: str = "bfloat16",
     num_source_layers: Optional[int] = None,
+    num_kv_shared_layers: Optional[int] = None,
 ) -> KSAMCV1Config:
     """Create the KSAMCV1Config (with ``gemma4`` spec) for the conversion.
 
     ``num_source_layers`` truncates the source stack for reference-validation
-    builds (the KV-sharing provider rule is recomputed for the truncated
-    depth exactly as the source architecture would).
+    builds.  Truncated builds cannot keep the source ``num_kv_shared_layers``
+    (it would exceed the truncated depth), so a valid reduced count is
+    derived automatically unless one is given explicitly; the full 42-layer
+    conversion always keeps the source value (18) exactly.
     """
     text = source_config.get("text_config") or source_config
     if str(source_config.get("model_type", "")) != "gemma4":
@@ -149,8 +152,27 @@ def build_target_config(
             raise ValueError("num_source_layers must be within (1, num_hidden_layers]")
         layer_types = layer_types[:num_source_layers]
         head_dims = head_dims[:num_source_layers]
+        if num_kv_shared_layers is None:
+            # Derive the largest valid reduced KV-sharing count for the
+            # truncated depth (every shared layer type needs a provider among
+            # the non-shared layers).
+            truncated_types = layer_types
+
+            def _valid(k: int) -> bool:
+                first = len(truncated_types) - k
+                if first <= 0:
+                    return False
+                prev = set(truncated_types[:first])
+                return all(t in prev for t in set(truncated_types[first:]))
+
+            for k in range(min(num_kv_shared, num_source_layers - 1), -1, -1):
+                if _valid(k):
+                    num_kv_shared = k
+                    break
     else:
         num_source_layers = full_layers
+        if num_kv_shared_layers is not None:
+            num_kv_shared = int(num_kv_shared_layers)
 
     if num_prefix_blocks + num_recurrent_blocks + num_suffix_blocks != num_source_layers:
         raise ValueError(
