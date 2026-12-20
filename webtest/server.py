@@ -34,10 +34,17 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 
 from ks_loopmoe.chat import (
+    DEFAULT_SYSTEM_PROMPT,
+    extract_json_value,
     generate_chat,
+    generate_chat_stream,
     generate_structured_json,
     generate_with_tools,
     load_chat_tokenizer,
+    normalize_messages,
+    normalize_tool_definitions,
+    parse_tool_calls,
+    validate_json_schema,
 )
 from ks_loopmoe.inference import load_checkpoint, load_tokenizer
 from ks_loopmoe.quantization import quantize_dynamic_int8
