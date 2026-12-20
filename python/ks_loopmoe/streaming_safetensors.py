@@ -298,3 +298,43 @@ def iter_source_tensor_bytes(
                 raise IOError(f"Short read on {src_path} at tensor {name}")
             remaining -= len(block)
             yield memoryview(block)
+
+
+def iter_sliced_column_bytes(
+    src_path: str | os.PathLike[str],
+    header: Dict[str, Any],
+    data_start: int,
+    name: str,
+    column_count: int,
+    chunk_rows: int = 4096,
+):
+    """Yield the first ``column_count`` columns of a 2-D row-major tensor.
+
+    Reads the source region in row chunks (bounded RAM), slices the columns
+    in memory and yields the resulting bytes.  Used for truncated builds
+    whose packed per-layer embedding table is a column prefix of the source
+    table (``[vocab, num_layers * ple_dim]`` with fewer layers).
+    """
+    import numpy as np
+
+    info = header[name]
+    shape = info["shape"]
+    if len(shape) != 2:
+        raise ValueError("iter_sliced_column_bytes expects a 2-D tensor")
+    rows, width = int(shape[0]), int(shape[1])
+    if column_count > width:
+        raise ValueError("column_count exceeds source width")
+    element_bytes = 2 if info["dtype"] == "BF16" else 4
+    row_bytes = width * element_bytes
+    begin = info["data_offsets"][0]
+    with open(src_path, "rb") as fh:
+        for row0 in range(0, rows, chunk_rows):
+            row1 = min(row0 + chunk_rows, rows)
+            n_rows = row1 - row0
+            fh.seek(data_start + begin + row0 * row_bytes)
+            block = fh.read(n_rows * row_bytes)
+            if len(block) != n_rows * row_bytes:
+                raise IOError(f"Short read on {src_path} at tensor {name}")
+            arr = np.frombuffer(block, dtype=np.uint8).reshape(n_rows, row_bytes)
+            sliced = arr[:, : column_count * element_bytes]
+            yield memoryview(np.ascontiguousarray(sliced).tobytes())

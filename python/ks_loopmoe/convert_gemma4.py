@@ -482,13 +482,28 @@ def stream_convert(
                     f"Dtype change required for identity copy {name}: "
                     f"{info['dtype']} -> {target_st_dtype}"
                 )
-            writer.write_raw_bytes(
-                name,
-                iter_source_tensor_bytes(
-                    weights_path, header, data_start, src_key,
-                    chunk_bytes=128 * 1024 * 1024,
-                ),
-            )
+            target_shape = tuple(target_state[name].shape)
+            src_shape = tuple(info["shape"])
+            if name == "per_layer_tok_emb.weight" and target_shape != src_shape:
+                # Truncated build: the packed per-layer table is a column
+                # prefix of the source table; stream it in row chunks.
+                from .streaming_safetensors import iter_sliced_column_bytes
+
+                writer.write_raw_bytes(
+                    name,
+                    iter_sliced_column_bytes(
+                        weights_path, header, data_start, src_key,
+                        column_count=target_shape[1], chunk_rows=4096,
+                    ),
+                )
+            else:
+                writer.write_raw_bytes(
+                    name,
+                    iter_source_tensor_bytes(
+                        weights_path, header, data_start, src_key,
+                        chunk_bytes=128 * 1024 * 1024,
+                    ),
+                )
             counts["identity"] += 1
         elif name in plan["transform"]:
             src_key, factor = plan["transform"][name]
