@@ -344,6 +344,21 @@ def build_conversion_plan(
         for k in source_keys
         if _source_layer_index(k) is not None and _source_layer_index(k) >= num_layers
     )
+    # KV-shared target blocks consume provider K/V at runtime; if the source
+    # still contains K/V tensors for such a layer (possible only in truncated
+    # validation builds, where the sharing rule is recomputed for the reduced
+    # depth), they are intentionally unused and recorded, not mapped.
+    shared_layers = {b.source_layer for b in spec.blocks if b.is_kv_shared}
+    kv_unused = sorted(
+        k
+        for k in source_keys
+        if _source_layer_index(k) in shared_layers
+        and k.rsplit(".", 2)[-2:] == ["self_attn", "weight"]
+        and any(
+            k.endswith(f".self_attn.{name}") for name in ("k_proj", "v_proj", "k_norm")
+        )
+    )
+    kv_unused_set = set(kv_unused)
     mapped_source = set(identity.values()) | {k for k, _ in transform.values()}
     unmapped_source = sorted(
         k
@@ -351,6 +366,7 @@ def build_conversion_plan(
         if k not in mapped_source
         and not k.startswith(EXCLUDED_PREFIXES)
         and k not in set(truncated)
+        and k not in kv_unused_set
     )
     if unmapped_source:
         raise RuntimeError(f"Unhandled source tensors: {unmapped_source[:20]}")
@@ -361,6 +377,7 @@ def build_conversion_plan(
         "generated": generated,
         "excluded_source": excluded,
         "truncated_source": truncated,
+        "kv_sharing_unused_source": kv_unused,
         "mapped_source": sorted(mapped_source),
         "mapped_source_count": len(mapped_source),
         "target_count": len(identity) + len(transform) + len(generated),
