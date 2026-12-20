@@ -32,14 +32,34 @@ converted checkpoints (`scripts/train_codeparrot_staged.py`).
    - `--optimizer galore --galore-rank 16`
    - `--lora-rank 8 --lora-alpha 16`
 
-4. Recovery: training writes `model_step_XXXXXXXX.safetensors`,
+4. For the Qwen-derived Qwen2.5-Coder checkpoint, use the real-data masked
+   assistant-token LoRA workflow. It trains LoRA adapters and MoE routers,
+   records measured before/after validation and behavior reports, saves
+   recovery checkpoints, and can merge LoRA into a new serving checkpoint:
+
+   ```bash
+   python scripts/train_qwen_agent_lora.py \
+     --checkpoint checkpoints/ks_amc_flash_qwen_coder \
+     --output-dir checkpoints/ks_amc_flash_qwen_coder_agent_train \
+     --export-dir checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+     --max-steps 120 --sequence-length 128 --batch-size 1 \
+     --learning-rate 2e-4 --lora-rank 8 --lora-alpha 16 \
+     --eval-steps 16 --save-every 30 --threads 4
+   ```
+
+   The script refuses to overwrite an existing serving checkpoint unless
+   `--overwrite-export` is explicitly supplied. The training directory keeps
+   genuine `model_step_*.safetensors` / optimizer / state artifacts; the export
+   directory is the clean LoRA-merged serving checkpoint.
+
+5. Recovery: training writes `model_step_XXXXXXXX.safetensors`,
    `optimizer_step_XXXXXXXX.safetensors`, `training_state_step_XXXXXXXX.json`,
    and atomic `latest.json`. On restart `auto_resume` uses `latest.json` when
    valid, otherwise falls back to the newest valid checkpoint. Inspect
    `latest.json` and training state files to report the actual resumed step.
-5. CPU/memory constraints: keep threads at 4 and prefer short 16-128 token
+6. CPU/memory constraints: keep threads at 4 and prefer short 16-128 token
    sequences on CPU; the documented budget is 12 GB RSS.
-6. For from-scratch/full runs use `python/train.py --config <yaml> --data-dir
+7. For from-scratch/full runs use `python/train.py --config <yaml> --data-dir
    <shards>`; distributed `torchrun` is only meaningful when GPUs are present.
 
 ## Honesty / anti-fake guardrails
