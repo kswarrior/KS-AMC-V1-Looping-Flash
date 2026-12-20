@@ -46,6 +46,15 @@ def _atomic_write_json(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
+def snapshot_trainable_parameters(model: torch.nn.Module) -> Dict[str, torch.Tensor]:
+    """Clone trainable parameters before a real training run for later audit."""
+    return {
+        name: param.detach().clone()
+        for name, param in model.named_parameters()
+        if param.requires_grad
+    }
+
+
 def summarize_parameter_updates(
     before: Dict[str, torch.Tensor],
     model: torch.nn.Module,
