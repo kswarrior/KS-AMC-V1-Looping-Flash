@@ -353,6 +353,39 @@ class TestMoE(unittest.TestCase):
         self.assertEqual(router_logits.shape, (5, 2))
         self.assertTrue(torch.isfinite(aux))
 
+    def test_shared_only_block_uses_full_scale_ffn(self):
+        # With zero routed experts the MoE layer must reproduce the plain FFN
+        # at full scale (the 0.5 split only applies when routed experts exist).
+        torch.manual_seed(0)
+        config = make_small_gemma4_config(routed=0, top_k=1)
+        spec = Gemma4Spec.from_config(config)
+        block_spec = Gemma4BlockSpec(
+            block_path="recurrent_blocks.0",
+            source_layer=0,
+            section="recurrent",
+            layer_type="sliding_attention",
+            head_dim=16,
+            is_kv_shared=False,
+            is_kv_provider=False,
+            num_routed_experts=0,
+            ple_column_start=0,
+        )
+        moe = Gemma4MoELayer(config, spec, block_spec)
+        self.assertIsNone(moe.router)
+        with torch.no_grad():
+            gate = torch.randn(spec.intermediate_size, spec.hidden_size) * 0.05
+            up = torch.randn(spec.intermediate_size, spec.hidden_size) * 0.05
+            down = torch.randn(spec.hidden_size, spec.intermediate_size) * 0.05
+            moe.shared_experts[0].gate_proj.weight.copy_(gate)
+            moe.shared_experts[0].up_proj.weight.copy_(up)
+            moe.shared_experts[0].down_proj.weight.copy_(down)
+        x = torch.randn(1, 4, spec.hidden_size)
+        out, router_logits, aux = moe(x)
+        h = F.gelu(x @ gate.t(), approximate="tanh") * (x @ up.t())
+        ref = h @ down.t()
+        self.assertTrue(torch.allclose(out, ref, atol=1e-5))
+        self.assertIsNone(router_logits)
+
     def test_lora_delta_zero_at_init(self):
         torch.manual_seed(0)
         config = make_small_gemma4_config(lora_rank=4)
