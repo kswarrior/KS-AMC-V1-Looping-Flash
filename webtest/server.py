@@ -251,7 +251,104 @@ class KSAMCEngine:
         return text, len(new_ids)
 
     @torch.inference_mode()
-    def generate(self, message, history=None, max_new_tokens=80, temperature=0.7, top_p=0.9):
+    def _generate_qwen(
+        self,
+        message,
+        history=None,
+        max_new_tokens=96,
+        temperature=0.2,
+        top_p=0.95,
+        response_format="text",
+        json_schema=None,
+        tools=None,
+    ):
+        """Generate through the official Qwen chat template and agent helpers."""
+        messages = [dict(item) for item in (history or []) if isinstance(item, dict)]
+        messages.append({"role": "user", "content": message})
+        common = {
+            "max_new_tokens": int(max_new_tokens),
+            "temperature": float(temperature),
+            "top_k": None,
+            "top_p": float(top_p),
+            "tokenizer_path": self.tokenizer_path,
+        }
+
+        if response_format == "json":
+            if not isinstance(json_schema, dict):
+                raise ValueError("response_format=json requires a json_schema object")
+            result = generate_structured_json(
+                self.model,
+                self.chat_tokenizer,
+                message,
+                json_schema,
+                history=messages[:-1],
+                **common,
+            )
+            return result["response"], int(result["tokens_generated"]), {
+                "mode": "structured_json",
+                "json_valid": result["valid"],
+                "json_data": result["data"],
+                "json_errors": result["errors"],
+                "prompt_tokens": result["prompt_tokens"],
+                "result": result,
+            }
+
+        if tools:
+            result = generate_with_tools(
+                self.model,
+                self.chat_tokenizer,
+                messages,
+                tools,
+                **common,
+            )
+            return result["response"], int(result["tokens_generated"]), {
+                "mode": "tools",
+                "tool_calls": result["tool_calls"],
+                "tool_parse_valid": result["tool_parse_valid"],
+                "tool_errors": result["tool_errors"],
+                "tool_used_tags": result["tool_used_tags"],
+                "tool_raw_json_fallback": result["tool_raw_json_fallback"],
+                "tool_results": result["tool_results"],
+                "prompt_tokens": result["prompt_tokens"],
+                "result": result,
+            }
+
+        result = generate_chat(
+            self.model,
+            self.chat_tokenizer,
+            messages,
+            **common,
+        )
+        return result["response"], int(result["tokens_generated"]), {
+            "mode": "chat",
+            "prompt_tokens": result["prompt_tokens"],
+            "result": result,
+        }
+
+    @torch.inference_mode()
+    def generate(
+        self,
+        message,
+        history=None,
+        max_new_tokens=80,
+        temperature=0.7,
+        top_p=0.9,
+        response_format="text",
+        json_schema=None,
+        tools=None,
+    ):
+        if self.is_qwen_chat:
+            return self._generate_qwen(
+                message,
+                history=history,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                response_format=response_format,
+                json_schema=json_schema,
+                tools=tools,
+            )
+
         small_talk = self._small_talk_reply(message)
         if small_talk is not None:
             token_count = len(
