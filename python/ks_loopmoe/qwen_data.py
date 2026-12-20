@@ -214,6 +214,77 @@ def collect_codealpaca(
     return examples, stats
 
 
+def collect_alpaca_general(
+    path: Path,
+    tokenizer,
+    *,
+    limit: int = 800,
+    seed: int = 77,
+    min_tokens: int = 8,
+    max_tokens: int = 256,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Collect natural-language instruction/response examples.
+
+    These general conversational examples are essential to prevent the model
+    from forgetting everyday chat/greeting behavior when it is also fine-tuned
+    on code and structured tool/JSON data.  The source is the real Stanford
+    Alpaca instruction dataset (sampled via the HuggingFace datasets-server);
+    nothing here is synthesized.
+    """
+    rows = _load_json_list(path)
+    stats = {
+        "source": "tatsu-lab/alpaca",
+        "file": str(path),
+        "size_bytes": path.stat().st_size,
+        "sha256": _sha256_file(path),
+        "rows_total": len(rows),
+        "examined": 0,
+        "kept": 0,
+        "rejected_empty": 0,
+        "rejected_length": 0,
+    }
+    examples: List[Dict[str, Any]] = []
+    for idx in _sample_indices(len(rows), limit, seed):
+        row = rows[idx]
+        if not isinstance(row, dict):
+            continue
+        stats["examined"] += 1
+        instruction = str(row.get("instruction") or "").strip()
+        extra_input = str(row.get("input") or "").strip()
+        output = str(row.get("output") or "").strip()
+        if not instruction or not output:
+            stats["rejected_empty"] += 1
+            continue
+        user = instruction
+        if extra_input:
+            user = f"{instruction}\n\nInput:\n{extra_input}"
+        messages = [
+            {"role": "system", "content": DEFAULT_SYSTEM_PROMPT},
+            {"role": "user", "content": user},
+            {"role": "assistant", "content": output},
+        ]
+        encoded = _encode_chat(tokenizer, messages)
+        ids = encoded["token_ids"]
+        if not _length_ok(ids, min_tokens, max_tokens):
+            stats["rejected_length"] += 1
+            continue
+        examples.append({
+            "source": "tatsu-lab/alpaca",
+            "kind": "general_instruction",
+            "row_index": int(idx),
+            "text": encoded["text"],
+            "token_ids": ids,
+            "prompt_text": encoded["prompt_text"],
+            "prompt_tokens": encoded["prompt_tokens"],
+            "prompt_prefix_exact": encoded["prompt_prefix_exact"],
+            "response_text": output,
+            "prompt_chars": len(instruction) + len(extra_input),
+            "response_chars": len(output),
+        })
+    stats["kept"] = len(examples)
+    return examples, stats
+
+
 def collect_hermes_tools(
     path: Path,
     tokenizer,
