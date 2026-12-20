@@ -923,6 +923,8 @@ def train(
     metrics: Dict[str, float] = {}
     has_new_work = False
     last_saved_step = start_step if resume_source is not None else None
+    step_history: List[Dict[str, Any]] = []
+    interrupted = False
 
     old_handlers: Dict[int, Any] = {}
     if config.save_on_interrupt and rank == 0:
@@ -977,6 +979,16 @@ def train(
                 if accumulation_step % config.gradient_accumulation_steps == 0:
                     step += 1
                     has_new_work = True
+                    if rank == 0:
+                        history_entry = {
+                            "step": int(step),
+                            "stage": current_stage,
+                            "seconds": round(dt, 3),
+                        }
+                        for key, value in metrics.items():
+                            if isinstance(value, (int, float)):
+                                history_entry[key] = value
+                        step_history.append(history_entry)
 
                     if step % config.log_every == 0 and rank == 0:
                         tokens_per_sec = config.tokens_per_step / max(dt, 1e-9)
@@ -1014,6 +1026,7 @@ def train(
             print("Training complete.")
 
     except KeyboardInterrupt:
+        interrupted = True
         print("\nTraining interrupted; saving recovery checkpoint...", flush=True)
         if (
             rank == 0
@@ -1063,6 +1076,13 @@ def train(
                 pass
         if dist.is_initialized():
             dist.destroy_process_group()
+    return {
+        "start_step": int(start_step),
+        "final_step": int(step),
+        "steps_completed": int(step - start_step),
+        "interrupted": bool(interrupted),
+        "history": step_history,
+    }
 
 
 if __name__ == "__main__":
