@@ -616,6 +616,9 @@ def validate_tokenizer(
     source_vocab = source_auto.get_vocab()
     saved_vocab = saved_tok.get_vocab()
     vocabs_equal = source_vocab == saved_vocab
+    source_tokenizer_vocab = int(source_auto.get_vocab_size())
+    saved_tokenizer_vocab = int(saved_tok.get_vocab_size())
+    config_vocab_size = int(vocab_size)
 
     test_strings = [
         "def hello_world():",
@@ -660,8 +663,8 @@ def validate_tokenizer(
     pad_id = saved_tok.token_to_id("<|endoftext|>")
 
     passed = (
-        saved_tok.get_vocab_size() == int(vocab_size)
-        and source_auto.vocab_size == int(vocab_size)
+        saved_tokenizer_vocab == source_tokenizer_vocab
+        and saved_tokenizer_vocab <= config_vocab_size
         and vocabs_equal
         and ids_match
         and files_equal
@@ -670,8 +673,15 @@ def validate_tokenizer(
         and eos_token == "<|im_end|>"
     )
     result = {
-        "vocab_size": saved_tok.get_vocab_size(),
-        "source_vocab_size": source_auto.vocab_size,
+        "tokenizer_vocab_size": saved_tokenizer_vocab,
+        "source_tokenizer_vocab_size": source_tokenizer_vocab,
+        "config_vocab_size": config_vocab_size,
+        "embedding_vocab_size": int(vocab_size),
+        "vocab_size_note": (
+            "Qwen2.5 tokenizer defines 151,665 tokens; the model config/embedding "
+            "table has 151,936 rows (official padded vocabulary size), preserved "
+            "from the source checkpoint config and weights."
+        ),
         "eos_token": eos_token,
         "eos_token_id": eos_id,
         "im_end_token_id": im_end_id,
