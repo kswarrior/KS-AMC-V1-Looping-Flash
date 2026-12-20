@@ -202,17 +202,20 @@ def main() -> int:
         flush=True,
     )
 
+    from transformers import AutoTokenizer
+
     tokenizer, eos_id = load_tokenizer(str(converted_dir))
+    auto_tokenizer = AutoTokenizer.from_pretrained(str(converted_dir), local_files_only=True)
     messages = [
         {
             "role": "user",
             "content": "Write a Python function that merges two sorted lists and returns the result.",
         }
     ]
-    prompt_text = tokenizer.apply_chat_template(
+    prompt_text = auto_tokenizer.apply_chat_template(
         messages, tokenize=False, add_generation_prompt=True
     )
-    ids = tokenizer.encode(prompt_text, add_special_tokens=False).ids[: args.tokens]
+    ids = auto_tokenizer.encode(prompt_text, add_special_tokens=False)[: args.tokens]
     input_ids = torch.tensor([ids], dtype=torch.long)
     print(f"Sample prompt: {len(ids)} tokens", flush=True)
 
