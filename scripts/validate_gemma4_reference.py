@@ -121,8 +121,6 @@ def load_reference_model(source_dir: Path, num_layers: int, num_kv_shared: int, 
             )
         loaded += 1
         del full_ple
-        put(ref_model.model.language_model.per_layer_model_projection.weight,
-            lm + "per_layer_model_projection.weight") if False else None
         # per_layer_model_projection is [num_layers*ple_dim, hidden]; truncate rows.
         proj_full = f.get_tensor(lm + "per_layer_model_projection.weight")
         with torch.no_grad():
@@ -161,10 +159,8 @@ def load_reference_model(source_dir: Path, num_layers: int, num_kv_shared: int, 
                 put(dst.self_attn.v_proj.weight, src_prefix + "self_attn.v_proj.weight")
             # layer_scalar is a buffer in the reference implementation.
             with torch.no_grad():
-                dst.self_attn  # noqa: B018
-                dst_layer = ref_model.model.language_model.layers[layer_idx]
-                dst_layer.layer_scalar.copy_(
-                    f.get_tensor(src_prefix + "layer_scalar").to(dtype=dst_layer.layer_scalar.dtype)
+                dst.layer_scalar.copy_(
+                    f.get_tensor(src_prefix + "layer_scalar").to(dtype=dst.layer_scalar.dtype)
                 )
             loaded += 1
 
