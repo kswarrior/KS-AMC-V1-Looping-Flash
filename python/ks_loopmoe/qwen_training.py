@@ -286,7 +286,7 @@ def export_trained_serving_checkpoint(
         {
             "source_repo": str(source_repo),
             "base_checkpoint": {
-                "path": str(base_checkpoint),
+                "path": str(base_checkpoint_file),
                 "sha256": (base_conversion_report.get("checkpoint") or {}).get(
                     "sha256"
                 ),
@@ -324,7 +324,7 @@ def export_trained_serving_checkpoint(
         json.dump(config.to_dict(), fh, indent=2, sort_keys=True)
     with open(export_dir / "config.yaml", "w", encoding="utf-8") as fh:
         yaml.safe_dump(config.to_dict(), fh, sort_keys=False)
-    copied_files = _copy_sidecar_files(base_checkpoint, export_dir)
+    copied_files = _copy_sidecar_files(base_checkpoint_dir, export_dir)
 
     saved_path, payload = save_model_safetensors(
         model,
