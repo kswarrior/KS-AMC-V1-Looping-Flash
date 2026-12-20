@@ -275,6 +275,88 @@ def generate_chat(
     }
 
 
+@torch.inference_mode()
+def generate_chat_stream(
+    model: Any,
+    tokenizer: Any,
+    messages: Sequence[Dict[str, Any]],
+    *,
+    tools: Optional[Sequence[Dict[str, Any]]] = None,
+    system_prompt: Optional[str] = None,
+    max_new_tokens: int = 512,
+    temperature: float = 0.2,
+    top_k: Optional[int] = None,
+    top_p: float = 0.95,
+    stop_token_ids: Optional[Sequence[int]] = None,
+    tokenizer_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Stream a chat reply, yielding events as tokens are produced.
+
+    Mirrors :func:`generate_chat`'s prompt fitting and multi-EOS stopping, but
+    yields incrementally so a server can stream partial output to the client.
+    Each intermediate event is ``{"text": <decoded so far>, "done": False}``;
+    the final event adds metadata (``done=True`` plus ``prompt_tokens``,
+    ``tokens_generated``, ``time_seconds``, ``messages``, ``prompt_text``).
+    """
+    max_context = int(getattr(model.config, "max_sequence_length", 4096))
+    max_new = max(1, int(max_new_tokens))
+    if max_new >= max_context:
+        max_new = max_context - 1
+    prepared, prompt_text, ids = fit_messages_to_budget(
+        tokenizer,
+        messages,
+        max_context=max_context,
+        max_new_tokens=max_new,
+        tools=tools,
+        system_prompt=system_prompt,
+    )
+    if stop_token_ids is None:
+        stop_token_ids = get_stop_token_ids(tokenizer, tokenizer_path)
+    else:
+        stop_token_ids = [int(x) for x in stop_token_ids]
+    stop_set = set(stop_token_ids)
+
+    device = next(model.parameters()).device
+    input_ids = torch.tensor([ids], dtype=torch.long, device=device)
+    was_training = model.training
+    model.eval()
+    start = time.time()
+    gen_ids: List[int] = []
+    try:
+        for token_id in model.generate_stream(
+            input_ids,
+            max_new_tokens=max_new,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            eos_token_id=list(stop_token_ids) if stop_token_ids else None,
+        ):
+            token_id = int(token_id)
+            if token_id in stop_set:
+                break
+            gen_ids.append(token_id)
+            yield {
+                "text": _decode(tokenizer, gen_ids, skip_special_tokens=True),
+                "done": False,
+            }
+    finally:
+        if was_training:
+            model.train()
+
+    elapsed = time.time() - start
+    yield {
+        "text": _decode(tokenizer, gen_ids, skip_special_tokens=True),
+        "done": True,
+        "messages": prepared,
+        "prompt_text": prompt_text,
+        "prompt_tokens": len(ids),
+        "tokens_generated": len(gen_ids),
+        "stop_token_ids": stop_token_ids,
+        "time_seconds": round(elapsed, 3),
+        "tokens_per_second": round(len(gen_ids) / max(elapsed, 1e-6), 2),
+    }
+
+
 # ---------------------------------------------------------------------------
 # JSON Schema validation / structured JSON
 # ---------------------------------------------------------------------------
