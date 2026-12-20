@@ -47,6 +47,7 @@ from .gemma4 import (
     Gemma4Block,
     Gemma4BlockSpec,
     Gemma4Spec,
+    KSAMCGemma4LoopMoE,
     build_gemma4_attention_mask,
 )
 from .streaming_safetensors import read_safetensors_header
@@ -189,6 +190,7 @@ class OffloadedGemma4Engine:
         lora_rank: Optional[int] = None,
         seed: int = 42,
         trainable_state_path: Optional[str | Path] = None,
+        overlay_dir: Optional[str | Path] = None,
     ):
         self.checkpoint_dir = Path(checkpoint_dir)
         self.dtype = dtype
@@ -213,7 +215,15 @@ class OffloadedGemma4Engine:
         # Optional serving overlay (trained routers/loop-gates/LoRA).  The
         # 19 GB frozen weights are never rewritten: the overlay points at the
         # small trainable state file saved by the training loop.
+        overlay_base = self.checkpoint_dir
         overlay_path = self.checkpoint_dir / "serving_overlay.json"
+        if overlay_dir is not None:
+            overlay_base = Path(overlay_dir)
+            overlay_path = overlay_base / "serving_overlay.json"
+            if not overlay_path.exists():
+                raise FileNotFoundError(
+                    f"Missing overlay manifest: {overlay_path} (expected --overlay-dir)"
+                )
         state_path = (
             Path(trainable_state_path) if trainable_state_path is not None else None
         )
@@ -230,10 +240,10 @@ class OffloadedGemma4Engine:
                 raise ValueError(f"Unsupported overlay format: {expected_format!r}")
             self.overlay_meta = overlay
             if state_path is None:
-                state_path = self.checkpoint_dir / overlay.get(
+                state_path = overlay_base / overlay.get(
                     "trainable_state_file", "training_state.safetensors"
                 )
-            skeleton_path = self.checkpoint_dir / overlay.get(
+            skeleton_path = overlay_base / overlay.get(
                 "training_state_skeleton_file", "training_state_skeleton.json"
             )
             if overlay.get("lora_rank") is not None:
@@ -243,6 +253,25 @@ class OffloadedGemma4Engine:
                         f"lora_rank={lora_rank} conflicts with overlay lora_rank={overlay_rank}"
                     )
             self.training_metadata = dict(overlay.get("training") or {})
+            expected_base_sha = overlay.get("base_checkpoint_sha256")
+            if expected_base_sha:
+                # Compare against the sidecar integrity manifest / conversion
+                # report when present; the 19 GB file itself is verified by
+                # scripts/verify_checkpoint.py.
+                observed_base_sha = None
+                integrity_path = self.checkpoint_dir / "integrity.json"
+                if integrity_path.exists():
+                    try:
+                        observed_base_sha = json.loads(
+                            integrity_path.read_text(encoding="utf-8")
+                        ).get("checkpoint_sha256")
+                    except Exception:
+                        observed_base_sha = None
+                if observed_base_sha is not None and observed_base_sha != expected_base_sha:
+                    raise ValueError(
+                        "Overlay base checkpoint SHA-256 mismatch: "
+                        f"overlay expects {expected_base_sha}, base manifest has {observed_base_sha}"
+                    )
             if state_path is not None and state_path.exists():
                 expected_sha = overlay.get("trainable_state_sha256")
                 if expected_sha:
@@ -294,6 +323,7 @@ class OffloadedGemma4Engine:
                 lora_rank = int((config_dict.get("gemma4") or {}).get("expert_lora_rank", 0))
         self.lora_rank = int(lora_rank)
         self._trainable_state_path = state_path
+        self.trainable_state_path = state_path
 
         # LoRA rank override for training builds (step-0 checkpoints store 0).
         if self.lora_rank > 0:
@@ -357,6 +387,7 @@ class OffloadedGemma4Engine:
         self._sync_trainable_from_checkpoint()
         if payload is not None:
             self.load_trainable_state(TrainableState.from_payload(payload))
+        self.parameter_count = self._compute_parameter_count()
 
     # -- loading helpers ------------------------------------------------------
     _RAW_DTYPE_MAP = {
@@ -499,25 +530,48 @@ class OffloadedGemma4Engine:
                 rec_idx += 1
 
     def load_trainable_state(self, state: TrainableState) -> None:
-        """Overwrite trainable components with values loaded from disk."""
+        """Overwrite trainable components with values loaded from disk.
+
+        The loaded state must match the engine's trainable parameter set
+        exactly (routers, loop gates and, when configured, every expert LoRA
+        pair) so a truncated/partial state file cannot be silently served.
+        """
         ts = self._trainable_state
         if ts is None:
             raise RuntimeError("Engine has no trainable state")
+        if set(state.routers) != set(ts.routers):
+            raise ValueError(
+                "Router state key mismatch: "
+                f"expected {sorted(ts.routers)}, got {sorted(state.routers)}"
+            )
+        if set(state.loop_gates) != set(ts.loop_gates):
+            raise ValueError(
+                "Loop gate state key mismatch: "
+                f"expected {sorted(ts.loop_gates)}, got {sorted(state.loop_gates)}"
+            )
+        if set(state.lora_A) != set(ts.lora_A) or set(state.lora_B) != set(ts.lora_B):
+            raise ValueError(
+                "LoRA state key mismatch: "
+                f"expected {len(ts.lora_A)} pairs (rank={self.lora_rank}), "
+                f"got A={len(state.lora_A)} B={len(state.lora_B)}"
+            )
         with torch.no_grad():
             for idx, t in state.routers.items():
-                if idx not in ts.routers:
-                    raise KeyError(f"Unexpected router index {idx}")
-                if ts.routers[idx].shape != t.shape:
-                    raise ValueError(f"Router {idx} shape mismatch")
+                if tuple(ts.routers[idx].shape) != tuple(t.shape):
+                    raise ValueError(f"Router {idx} shape mismatch: {tuple(t.shape)}")
                 ts.routers[idx].copy_(t.to(ts.routers[idx].dtype))
             for idx, t in state.loop_gates.items():
+                if tuple(ts.loop_gates[idx].shape) != tuple(t.shape):
+                    raise ValueError(f"Loop gate {idx} shape mismatch: {tuple(t.shape)}")
                 ts.loop_gates[idx].copy_(t.to(ts.loop_gates[idx].dtype))
             for key, t in state.lora_A.items():
-                if key in ts.lora_A:
-                    ts.lora_A[key].copy_(t.to(ts.lora_A[key].dtype))
+                if tuple(ts.lora_A[key].shape) != tuple(t.shape):
+                    raise ValueError(f"LoRA A {key} shape mismatch: {tuple(t.shape)}")
+                ts.lora_A[key].copy_(t.to(ts.lora_A[key].dtype))
             for key, t in state.lora_B.items():
-                if key in ts.lora_B:
-                    ts.lora_B[key].copy_(t.to(ts.lora_B[key].dtype))
+                if tuple(ts.lora_B[key].shape) != tuple(t.shape):
+                    raise ValueError(f"LoRA B {key} shape mismatch: {tuple(t.shape)}")
+                ts.lora_B[key].copy_(t.to(ts.lora_B[key].dtype))
 
     def trainable_state(self) -> TrainableState:
         assert self._trainable_state is not None
@@ -527,6 +581,41 @@ class OffloadedGemma4Engine:
         if self.trainable is None:
             return []
         return list(self.trainable.named_parameters())
+
+    def parameters(self):
+        """Minimal ``nn.Module``-style parameter iterator for chat helpers.
+
+        Chat helpers only need a parameter to resolve the target device; the
+        trainable components are always resident fp32 CPU parameters.
+        """
+        if self.trainable is not None:
+            return self.trainable.parameters()
+        return iter([torch.empty(0)])
+
+    def train(self, mode: bool = True) -> "OffloadedGemma4Engine":
+        self.training = bool(mode)
+        if self.trainable is not None:
+            self.trainable.train(self.training)
+        return self
+
+    def eval(self) -> "OffloadedGemma4Engine":
+        return self.train(False)
+
+    def _compute_parameter_count(self) -> int:
+        """Count parameters of the architecture without allocating weights."""
+        prev_default = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(self.dtype)
+            with torch.device("meta"):
+                meta = KSAMCGemma4LoopMoE(self.config)
+            return int(meta.num_parameters())
+        finally:
+            torch.set_default_dtype(prev_default)
+
+    def num_parameters(self, count_embeddings: bool = True) -> int:
+        if count_embeddings:
+            return int(self.parameter_count)
+        return int(self.parameter_count - 2 * self.config.vocab_size * self.spec.hidden_size)
 
     # -- block materialisation ---------------------------------------------------
     def _fetch_block_weights(self, block: Gemma4BlockSpec) -> Dict[str, Tensor]:
@@ -595,6 +684,11 @@ class OffloadedGemma4Engine:
         blk.layer_scalar.copy_(weights["layer_scalar"].to(blk.layer_scalar.dtype))
         if blk.moe.router is not None:
             blk.moe.router.reset_counters()
+            # Offloaded training recomputes checkpointed blocks during
+            # backward; stochastic router jitter would make recomputation
+            # differ from the forward pass.  The new routers are trained with
+            # deterministic top-k logic + load-balancing aux loss instead.
+            blk.moe.router.jitter_noise = 0.0
         return blk
 
     def _attach_trainable(
@@ -696,7 +790,7 @@ class OffloadedGemma4Engine:
         layer_idx: int,
         use_cache: bool,
         training: bool,
-    ) -> Tuple[Tensor, Tensor, Optional[Tensor]]:
+    ) -> Tuple[Tensor, Tensor, Optional[Tensor], Optional[Tuple[Tensor, Tensor]]]:
         weights = self._fetch_block_weights(block)
         blk = self._materialise_block(block, weights)
         self._attach_trainable(blk, rec_idx, int(self.spec.expert_lora_rank))
@@ -719,10 +813,8 @@ class OffloadedGemma4Engine:
             if gate.dtype != out.dtype:
                 gate = gate.to(out.dtype)
             out = block_input + gate * (out - block_input)
-        if use_cache and new_kv is not None and not block.is_kv_shared and kv_cache is not None:
-            kv_cache[layer_idx] = new_kv
         del weights, blk
-        return out, aux, router_logits
+        return out, aux, router_logits, new_kv
 
     def forward(
         self,
@@ -735,13 +827,28 @@ class OffloadedGemma4Engine:
         return_aux_loss: bool = True,
         attention_mask: Optional[Tensor] = None,
     ) -> Tuple[Tensor, Tensor, List[Tensor]]:
-        """Run the full looped model.  Returns (logits, aux_loss, router_logits)."""
+        """Run the full looped model.  Returns (logits, aux_loss, router_logits).
+
+        In training mode the frozen prefix blocks are run without building a
+        graph (they contain no trainable components), and every recurrent /
+        suffix block is wrapped in non-reentrant gradient checkpointing with
+        explicit shared-KV tensor arguments (providers return their K/V as
+        outputs) so gradient recomputation uses the exact forward-time K/V.
+        """
         spec = self.spec
         config = self.config
         batch, seq_len = input_ids.shape
 
+        with torch.no_grad() if (training and not torch.is_grad_enabled()) else torch.enable_grad():
+            pass
+
         x = self.tok_emb[input_ids] * spec.embed_scale
         ple = self._compute_ple(input_ids, x)
+        if training and torch.is_grad_enabled() and not x.requires_grad:
+            # Prefix blocks are frozen source weights and cannot contribute
+            # parameter gradients; detach so checkpointing starts from a
+            # clean leaf at the first trainable block.
+            x = x.detach()
 
         q_positions = torch.arange(position_offset, position_offset + seq_len)
         shared_kv: Dict[str, Tuple[Tensor, Tensor]] = {}
@@ -759,28 +866,127 @@ class OffloadedGemma4Engine:
         layer_idx = 0
         use_checkpoint = training and torch.is_grad_enabled()
         for block, rec_idx, iteration in self._plan():
-            if use_checkpoint:
-                def fn(x_in: Tensor, _b=block, _r=rec_idx, _it=iteration, _li=layer_idx):
-                    return self._run_one(
-                        x_in, _b, _r, _it, ple, shared_kv, q_positions,
-                        position_offset, seq_len, attention_mask, kv_cache,
-                        _li, use_cache, True,
-                    )
+            kv_snapshot = dict(shared_kv) if shared_kv else {}
+            has_router = block.num_routed_experts > 0
 
-                out, aux, router_logits = torch.utils.checkpoint.checkpoint(
-                    fn, x, use_reentrant=False
-                )
+            if use_checkpoint and block.section == "prefix":
+                # Frozen prefix: no trainable parameters, no graph needed.
+                with torch.no_grad():
+                    out, aux, router_logits, new_kv = self._run_one(
+                        x, block, rec_idx, iteration, ple, kv_snapshot,
+                        q_positions, position_offset, seq_len, attention_mask,
+                        kv_cache, layer_idx, use_cache, False,
+                    )
+            elif use_checkpoint:
+                if not x.requires_grad:
+                    x = x.detach().requires_grad_(True)
+
+                if block.is_kv_provider:
+                    def fn(
+                        x_in: Tensor,
+                        _b=block, _r=rec_idx, _it=iteration, _li=layer_idx,
+                        _skv=kv_snapshot,
+                    ):
+                        out_, aux_, rl_, nkv_ = self._run_one(
+                            x_in, _b, _r, _it, ple, _skv, q_positions,
+                            position_offset, seq_len, attention_mask, kv_cache,
+                            _li, False, True,
+                        )
+                        if nkv_ is None:
+                            raise RuntimeError("KV provider block returned no K/V")
+                        if _b.num_routed_experts > 0:
+                            return out_, aux_, rl_, nkv_[0], nkv_[1]
+                        return out_, aux_, nkv_[0], nkv_[1]
+
+                    outputs = torch.utils.checkpoint.checkpoint(
+                        fn, x, use_reentrant=False
+                    )
+                    if has_router:
+                        out, aux, router_logits, k_new, v_new = outputs
+                    else:
+                        out, aux, k_new, v_new = outputs
+                        router_logits = None
+                    new_kv = (k_new, v_new)
+                elif block.is_kv_shared:
+                    if block.layer_type not in kv_snapshot:
+                        raise RuntimeError(
+                            f"KV-shared block {block.block_path} has no provider K/V "
+                            f"for layer type {block.layer_type!r}"
+                        )
+                    shared_provider_kv = kv_snapshot[block.layer_type]
+
+                    def fn(
+                        x_in: Tensor, k_in: Tensor, v_in: Tensor,
+                        _b=block, _r=rec_idx, _it=iteration, _li=layer_idx,
+                    ):
+                        skv = {_b.layer_type: (k_in, v_in)}
+                        out_, aux_, rl_, _ = self._run_one(
+                            x_in, _b, _r, _it, ple, skv, q_positions,
+                            position_offset, seq_len, attention_mask, kv_cache,
+                            _li, False, True,
+                        )
+                        if _b.num_routed_experts > 0:
+                            return out_, aux_, rl_
+                        return out_, aux_
+
+                    outputs = torch.utils.checkpoint.checkpoint(
+                        fn, x, shared_provider_kv[0], shared_provider_kv[1],
+                        use_reentrant=False,
+                    )
+                    if has_router:
+                        out, aux, router_logits = outputs
+                    else:
+                        out, aux = outputs
+                        router_logits = None
+                    new_kv = None
+                else:
+                    def fn(
+                        x_in: Tensor,
+                        _b=block, _r=rec_idx, _it=iteration, _li=layer_idx,
+                        _skv=kv_snapshot,
+                    ):
+                        out_, aux_, rl_, _ = self._run_one(
+                            x_in, _b, _r, _it, ple, _skv, q_positions,
+                            position_offset, seq_len, attention_mask, kv_cache,
+                            _li, False, True,
+                        )
+                        if _b.num_routed_experts > 0:
+                            return out_, aux_, rl_
+                        return out_, aux_
+
+                    outputs = torch.utils.checkpoint.checkpoint(
+                        fn, x, use_reentrant=False
+                    )
+                    if has_router:
+                        out, aux, router_logits = outputs
+                    else:
+                        out, aux = outputs
+                        router_logits = None
+                    new_kv = None
             else:
-                out, aux, router_logits = self._run_one(
-                    x, block, rec_idx, iteration, ple, shared_kv, q_positions,
-                    position_offset, seq_len, attention_mask, kv_cache,
-                    layer_idx, use_cache, training,
+                out, aux, router_logits, new_kv = self._run_one(
+                    x, block, rec_idx, iteration, ple, kv_snapshot,
+                    q_positions, position_offset, seq_len, attention_mask,
+                    kv_cache, layer_idx, use_cache, training,
                 )
+
+            if block.is_kv_provider and new_kv is not None:
+                shared_kv[block.layer_type] = new_kv
+            if (
+                use_cache
+                and new_kv is not None
+                and not block.is_kv_shared
+                and kv_cache is not None
+            ):
+                kv_cache[layer_idx] = new_kv
+
             x = out
             if router_logits is not None:
                 router_logits_list.append(router_logits)
             if return_aux_loss:
-                aux_total = aux_total + (aux.detach().float() if not training else aux)
+                aux_total = aux_total + (
+                    aux.detach().float() if not training else aux
+                )
             layer_idx += 1
 
         # Final norm + tied head + softcap.
@@ -795,16 +1001,38 @@ class OffloadedGemma4Engine:
         return logits, aux_total, router_logits_list
 
     # -- generation -------------------------------------------------------------------
-    @torch.inference_mode()
-    def generate(
+    def _sample_next_token(
+        self,
+        logits: Tensor,
+        temperature: float,
+        top_k: Optional[int],
+        top_p: float,
+    ) -> Tensor:
+        if temperature is not None and temperature > 0:
+            logits = logits / temperature
+            if top_k is not None and top_k > 0:
+                v, _ = torch.topk(logits, min(top_k, logits.shape[-1]))
+                logits[logits < v[:, [-1]]] = -float("inf")
+            if top_p is not None and top_p < 1.0:
+                sorted_logits, sorted_indices = torch.sort(logits, descending=True)
+                cumprobs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+                remove = cumprobs > top_p
+                remove[:, 1:] = remove[:, :-1].clone()
+                remove[:, 0] = 0
+                logits[remove.scatter(1, sorted_indices, remove)] = -float("inf")
+            probs = F.softmax(logits, dim=-1)
+            return torch.multinomial(probs, num_samples=1)
+        return torch.argmax(logits, dim=-1, keepdim=True)
+
+    def _generate_token_tensors(
         self,
         input_ids: Tensor,
         max_new_tokens: int,
-        temperature: float = 0.0,
-        top_k: Optional[int] = None,
-        top_p: float = 1.0,
-        eos_token_id: Optional[Any] = None,
-    ) -> Tensor:
+        temperature: float,
+        top_k: Optional[int],
+        top_p: float,
+        eos_token_id: Optional[Any],
+    ):
         config = self.config
         max_len = config.max_sequence_length
         if input_ids.shape[1] >= max_len:
@@ -821,45 +1049,74 @@ class OffloadedGemma4Engine:
             eos_ids = [int(e) for e in eos_token_id]
         else:
             eos_ids = [int(eos_token_id)]
-        eos_tensor = torch.tensor(eos_ids, dtype=torch.long) if eos_ids else None
+        eos_tensor = (
+            torch.tensor(eos_ids, dtype=torch.long, device=input_ids.device)
+            if eos_ids
+            else None
+        )
 
-        generated = input_ids
         next_input = input_ids
         past_length = 0
         max_new_tokens = min(int(max_new_tokens), max_len - input_ids.shape[1])
         for _ in range(max_new_tokens):
-            logits, _, _ = self.forward(
-                next_input,
-                training=False,
-                use_cache=True,
-                kv_cache=kv_cache,
-                position_offset=past_length,
-                return_aux_loss=False,
-            )
-            past_length += next_input.shape[1]
-            logits = logits[:, -1, :]
-            if temperature is not None and temperature > 0:
-                logits = logits / temperature
-                if top_k is not None and top_k > 0:
-                    v, _ = torch.topk(logits, min(top_k, logits.shape[-1]))
-                    logits[logits < v[:, [-1]]] = -float("inf")
-                if top_p < 1.0:
-                    sorted_logits, sorted_indices = torch.sort(logits, descending=True)
-                    cumprobs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
-                    remove = cumprobs > top_p
-                    remove[:, 1:] = remove[:, :-1].clone()
-                    remove[:, 0] = 0
-                    logits[remove.scatter(1, sorted_indices, remove)] = -float("inf")
-                probs = F.softmax(logits, dim=-1)
-                next_token = torch.multinomial(probs, num_samples=1)
-            else:
-                next_token = torch.argmax(logits, dim=-1, keepdim=True)
-            generated = torch.cat([generated, next_token], dim=1)
-            if eos_tensor is not None:
-                if (next_token.unsqueeze(-1) == eos_tensor).any(dim=-1).all():
-                    break
+            with torch.inference_mode():
+                logits, _, _ = self.forward(
+                    next_input,
+                    training=False,
+                    use_cache=True,
+                    kv_cache=kv_cache,
+                    position_offset=past_length,
+                    return_aux_loss=False,
+                )
+                past_length += next_input.shape[1]
+                logits = logits[:, -1, :]
+                next_token = self._sample_next_token(
+                    logits, temperature, top_k, top_p
+                )
+                if eos_tensor is not None:
+                    stop = bool(
+                        (next_token.unsqueeze(-1) == eos_tensor).any(dim=-1).all().item()
+                    )
+                else:
+                    stop = False
+            yield next_token
+            if stop:
+                break
             next_input = next_token
+
+    @torch.inference_mode()
+    def generate(
+        self,
+        input_ids: Tensor,
+        max_new_tokens: int,
+        temperature: float = 0.0,
+        top_k: Optional[int] = None,
+        top_p: float = 1.0,
+        eos_token_id: Optional[Any] = None,
+    ) -> Tensor:
+        generated = input_ids
+        for next_token in self._generate_token_tensors(
+            input_ids, max_new_tokens, temperature, top_k, top_p, eos_token_id
+        ):
+            generated = torch.cat([generated, next_token], dim=1)
         return generated
+
+    def generate_stream(
+        self,
+        input_ids: Tensor,
+        max_new_tokens: int,
+        temperature: float = 0.0,
+        top_k: Optional[int] = None,
+        top_p: float = 1.0,
+        eos_token_id: Optional[Any] = None,
+    ):
+        """Yield generated token ids one at a time (batch size 1)."""
+        if input_ids.shape[0] != 1:
+            raise ValueError("generate_stream supports batch size 1 only")
+        for next_token in self._generate_token_tensors(
+            input_ids, max_new_tokens, temperature, top_k, top_p, eos_token_id
+        ):
+            yield int(next_token[0, 0].item())
 
     # -- lifecycle ------------------------------------------------------------------------
     def close(self) -> None:
