@@ -236,6 +236,43 @@ def inject_lora(
     }
 
 
+def merge_and_unwrap_lora(model: nn.Module) -> Dict[str, Any]:
+    """Merge every ``LoRALinear`` adapter into its frozen base and unwrap.
+
+    After this call the model has only the original architecture keys/parameters
+    (``...q_proj.weight`` instead of ``...q_proj.base.weight`` plus adapters),
+    so the resulting weights can be saved as a normal serving checkpoint.
+    """
+    merged: List[str] = []
+    merged_parameters = 0
+
+    def visit(parent: nn.Module, prefix: str = "") -> None:
+        nonlocal merged_parameters
+        for child_name, child in list(parent.named_children()):
+            full_name = f"{prefix}.{child_name}" if prefix else child_name
+            if isinstance(child, LoRALinear):
+                if not child.merged:
+                    child.merge()
+                merged.append(full_name)
+                merged_parameters += int(
+                    sum(p.numel() for p in child.parameters())
+                    - sum(p.numel() for p in child.base.parameters())
+                )
+                setattr(parent, child_name, child.base)
+                continue
+            visit(child, full_name)
+
+    visit(model)
+    return {
+        "merged_lora_modules": len(merged),
+        "merged_modules": merged,
+        "merged_lora_parameters": merged_parameters,
+        "remaining_lora_modules": sum(
+            1 for m in model.modules() if isinstance(m, LoRALinear)
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
 # GaLore-style low-rank AdamW
 # ---------------------------------------------------------------------------
