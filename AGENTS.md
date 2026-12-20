@@ -78,6 +78,13 @@ cargo build --release -p ks-data-engine
 python scripts/convert_codeparrot.py --output-dir checkpoints/ks_amc_flash_codeparrot
 python scripts/convert_qwen_coder.py --output-dir checkpoints/ks_amc_flash_qwen_coder
 
+# Qwen-derived real-data masked LoRA/router training and clean serving export
+python scripts/train_qwen_agent_lora.py \
+  --checkpoint checkpoints/ks_amc_flash_qwen_coder \
+  --output-dir checkpoints/ks_amc_flash_qwen_coder_agent_train \
+  --export-dir checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+  --max-steps 120 --sequence-length 128 --batch-size 1 --threads 4
+
 # Staged CPU training
 python scripts/train_codeparrot_staged.py \
   --checkpoint checkpoints/ks_amc_flash_codeparrot/model.safetensors \
