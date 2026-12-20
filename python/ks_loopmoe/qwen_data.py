@@ -38,6 +38,9 @@ HERMES_JSON_PATH = (
     "models/datasets/NousResearch__hermes-function-calling-v1/"
     "json-mode-singleturn.json"
 )
+ALPACA_GENERAL_PATH = (
+    "models/datasets/tatsu-lab__alpaca/alpaca_general_sample.json"
+)
 EOS_SEPARATOR_ID = 151643  # Qwen <|endoftext|> document separator
 
 TOOLS_BLOCK_RE = re.compile(r"<tools>\s*(.*?)\s*</tools>", re.DOTALL | re.IGNORECASE)
