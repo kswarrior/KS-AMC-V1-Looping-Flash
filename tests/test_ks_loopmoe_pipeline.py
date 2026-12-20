@@ -725,10 +725,10 @@ class MaskedTrainingTests(unittest.TestCase):
             num_threads=1,
         )
         optimizer = create_optimizer(model, train_cfg)
+        initial_trainable = snapshot_trainable_parameters(model)
         base_name = "prefix_blocks.0.attention.q_proj.base.weight"
         q_lora_name = "prefix_blocks.0.attention.q_proj.lora_B"
         base_before = model.get_parameter(base_name).detach().clone()
-        q_lora_before = model.get_parameter(q_lora_name).detach().clone()
         model.train()
         metrics = train_step(
             model,
@@ -741,20 +741,11 @@ class MaskedTrainingTests(unittest.TestCase):
         )
         self.assertEqual(metrics["supervised_tokens"], 3)
         self.assertTrue(torch.equal(model.get_parameter(base_name).detach(), base_before))
-        q_lora_name = "prefix_blocks.0.attention.q_proj.lora_B"
-        self.assertIsNotNone(model.get_parameter(q_lora_name).grad)
-        self.assertGreater(
-            float(model.get_parameter(q_lora_name).grad.abs().max().item()), 0.0
-        )
-        # At least the attention/router/residual trainable components receive
-        # gradients; an expert never selected by top-1 routing may stay idle.
-        grad_names = [
-            name for name, param in model.named_parameters()
-            if param.requires_grad and param.grad is not None
-        ]
-        self.assertTrue(any(".attention." in name for name in grad_names))
-        self.assertTrue(any(".moe.router." in name for name in grad_names))
-        self.assertTrue(any(name.endswith(".residual_scale") for name in grad_names))
+        updates = summarize_parameter_updates(initial_trainable, model)
+        self.assertEqual(updates["missing_or_reshaped"], [])
+        self.assertGreater(updates["groups"]["lora_B"]["changed_elements"], 0)
+        self.assertGreater(updates["groups"]["routers"]["changed_elements"], 0)
+        self.assertGreater(updates["groups"]["residual_scales"]["changed_elements"], 0)
 
 
 class AgentParsingTests(unittest.TestCase):
