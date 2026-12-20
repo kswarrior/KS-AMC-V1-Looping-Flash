@@ -455,47 +455,54 @@ python scripts/train_qwen_agent_lora.py \
   --eval-steps 16 --save-every 50 --threads 4
 ```
 
-### Measured 120-Step CPU Training Run
+### Measured Balanced-Data Training Run (v2, chat-preserving fix)
 
-The command above produced these real artifacts:
+A first fine-tune (v1, `..._agent_train/` + `..._agent_serving/`) used only
+code/tool/JSON data and caused **catastrophic forgetting**: it answered `"hi"`
+with a hallucinated tool call. The v2 run below adds general Alpaca chat data,
+which restores everyday conversation while keeping the code/JSON/tool skills.
+Real artifacts:
 
-- `checkpoints/ks_amc_flash_qwen_coder_agent_train/`
-- `checkpoints/ks_amc_flash_qwen_coder_agent_serving/`
+- `checkpoints/ks_amc_flash_qwen_coder_agent_train_v2/`
+- `checkpoints/ks_amc_flash_qwen_coder_agent_serving_v2/`
 
-Measured values from `training_report.json` and `verify_report.json`:
+Measured values from `training_report.json`:
 
 | Measurement | Result |
 |-------------|--------|
-| Filtered examples | 2,352 total; 2,117 train / 235 validation |
-| Train / validation examples by source | 1,122 / 126 CodeAlpaca; 369 / 36 Hermes tools; 626 / 73 Hermes JSON |
-| Packed windows | 2,364 train (95,089 supervised tokens), 260 validation (9,973 supervised tokens) |
-| Exact chat-prefix checks | 2,117/2,117 train and 235/235 validation |
+| Filtered examples | 3,806 total; 3,425 train / 381 validation |
+| Train examples by kind | 1,295 general (Alpaca), 1,127 code, 632 JSON, 371 tools |
+| Validation examples by kind | 159 general, 121 code, 67 JSON, 34 tools |
+| Supervised assistant tokens | 158,487 train / 17,928 validation |
+| Exact chat-prefix checks | 3,425/3,425 train and 381/381 validation |
 | Trainable parameters | 10,561,560 (0.9329%); 240 LoRA modules, 24 routers, 24 residual scales |
-| Steps / wall time | 120 steps in 1,370.153 s; 4,779 supervised tokens seen |
-| Masked validation (first 16 windows, 497 supervised tokens) | loss 1.344731 → 0.964043; PPL 3.837153 → 2.622277 |
-| Parameter updates | 10,561,559 / 10,561,560 trainable elements changed; max abs delta 0.00791147 |
-| Router utilization on first validation window | mean max top-1 fraction 0.668457 → 0.550781; normalized entropy 0.980535 → 0.998122 |
-| Peak RSS | 9,700.5 MB training; 9,677.8 MB export; 9,377.0 MB verification |
-| Serving checkpoint | 1,121.649M parameters; 4,278.9 MB; SHA-256 `8ef409ee8460c2621c63e52066bcfcecce25a087303847179936d13e1af6aa78` |
-| Verification | 18/18 checks passed, including 410/410 tensor integrity hashes |
-| Unit tests | 22/22 passed (`python -m unittest discover -s tests -v`) |
+| Steps / wall time | 200 steps in 2,159.5 s; 9,230 supervised tokens seen |
+| Masked validation (first 16 windows) | loss 1.499156 → 1.127410; PPL 4.478 → 3.088 |
+| Parameter updates | 10,561,559 / 10,561,560 trainable elements changed; max abs delta 0.01266664 |
+| Router utilization (first validation window) | mean max top-1 fraction 0.669922 → 0.549316; normalized entropy 0.980323 → 0.998472 |
+| Peak RSS | 9,646.4 MB |
+| Serving checkpoint | 1,121.649M parameters; 4,278.9 MB; SHA-256 `a21a778cec54c83382c4f98d6fa40887e09949858b39a7523bd2a4b1be492736` |
 
-Fixed behavior probes (same prompts before and after training):
+Behavior probes on the v2 serving checkpoint (`verify_v2_behavior.json`):
 
-- Structured JSON: before returned a fenced JSON object that parsed validly;
-  after returned bare valid `{"name":"Alice","age":30}`.
-- Code: before returned a verbose, fenced explanation/code continuation; after
-  returned `def add_two_numbers(a, b):\n    return a + b`.
-- Tools: the first `get_weather` call was correct, but the model continued with
-  extra non-call text. The strict parser therefore reports
-  `tool_parse_valid=false` with
-  `unexpected trailing content after raw JSON tool call`, while still exposing
-  the first parsed call for callers/UIs. This is a measured limitation, not a
-  silently accepted success.
+- **Chat/greeting (the fixed regression):** `"hi"` →
+  `"Hello! How can I assist you today?"`; `"hello"` → same;
+  `"what is 2+2?"` → `"2+2 equals 4."`. (v1 returned a hallucinated tool call
+  for `"hi"`; the base step-0 checkpoint also greeted correctly, confirming the
+  regression came from the narrow v1 fine-tune, not the conversion.)
+- Code: `def add_two_numbers(a, b):\n    return a + b`.
+- Structured JSON: bare valid `{"name":"Alice","age":30}` (`json_valid=true`).
+- Tools: the first `get_weather` call is correct, but the model still continues
+  with extra non-call text, so the strict parser reports
+  `tool_parse_valid=false`
+  (`unexpected trailing content after raw JSON tool call`) while exposing the
+  first parsed call. This trailing-continuation limitation remains and is not
+  silently accepted as success.
 
-The run is deliberately small for the 4-core/12 GB CPU budget: it used about
-5% of the available supervised training tokens. It demonstrates real masked
-LoRA/router training, recovery checkpoints, and export; it is not a claim of
+The run is deliberately small for the 4-core/12 GB CPU budget (about 6% of the
+available supervised tokens). It demonstrates real masked LoRA/router training,
+recovery checkpoints, export, and — importantly — that general chat behavior is
+preserved when general data is in the training mix. It is not a claim of
 full Qwen-scale training or broad benchmark improvement.
 
 ### Qwen-Derived Chat, JSON, and Tool Inference
