@@ -87,15 +87,50 @@ def load_checkpoint(
 
 
 def load_tokenizer(tokenizer_path: str) -> Tuple[Tokenizer, Optional[int]]:
-    """Load a saved tokenizer.json and resolve its EOS token id."""
+    """Load a saved tokenizer.json and resolve its EOS token id.
+
+    ``tokenizer_config.json`` (when present) is authoritative for the EOS
+    token, which matters for ChatML models such as Qwen2.5 where
+    ``<|endoftext|>`` is the padding token and ``<|im_end|>`` is the EOS token.
+    Older GPT-2/TinyStories checkpoints continue to resolve ``<|endoftext|>``.
+    """
     path = Path(tokenizer_path)
     if path.is_dir():
+        directory = path
         path = path / "tokenizer.json"
+    else:
+        directory = path.parent
     if not path.exists():
         raise FileNotFoundError(f"Tokenizer not found: {path}")
 
     tokenizer = Tokenizer.from_file(str(path))
+    config_path = directory / "tokenizer_config.json"
+    if config_path.exists():
+        try:
+            import json
+
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            eos_value = config.get("eos_token")
+            if isinstance(eos_value, dict):
+                eos_value = eos_value.get("content")
+            if isinstance(eos_value, str):
+                eos_id = tokenizer.token_to_id(eos_value)
+                if eos_id is not None:
+                    return tokenizer, eos_id
+            if isinstance(eos_value, list):
+                for item in eos_value:
+                    if isinstance(item, dict):
+                        item = item.get("content")
+                    if isinstance(item, str):
+                        eos_id = tokenizer.token_to_id(item)
+                        if eos_id is not None:
+                            return tokenizer, eos_id
+        except Exception:
+            pass
+
     eos_id = tokenizer.token_to_id("<|endoftext|>")
+    if eos_id is None:
+        eos_id = tokenizer.token_to_id("<|im_end|>")
     if eos_id is None:
         eos_id = tokenizer.token_to_id("</s>")
     return tokenizer, eos_id
