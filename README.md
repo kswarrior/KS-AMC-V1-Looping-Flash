@@ -82,7 +82,13 @@ KS-AMC-V1-Looping-Flash/
 ├── configs/
 │   ├── small.yaml                # Default config
 │   ├── tiny_tinystories.yaml     # Tiny TinyStories chat model config
-│   └── codeparrot_small_multi_loopmoe.yaml  # Converted CodeParrot config
+│   ├── codeparrot_small_multi_loopmoe.yaml  # Converted CodeParrot config
+│   └── qwen2.5_coder_0.5b_loopmoe.yaml     # Converted Qwen2.5-Coder config
+├── .opencode/
+│   ├── skills/                   # Project agent skills (SKILL.md per skill)
+│   └── mcp/ks_amc_mcp.py         # Local read-only project MCP server
+├── opencode.json                 # Project MCP server configuration
+├── AGENTS.md                     # Agent guide and honesty/identity rules
 └── README.md
 ```
 
@@ -351,6 +357,38 @@ reproduces the original CodeParrot logits to a max absolute difference of
 The default WebUI remains compatible with the tiny TinyStories chat
 checkpoint; the converted code model can be served on another port with
 `--checkpoint checkpoints/ks_amc_flash_codeparrot`.
+
+## Agent Skills, MCP Servers, and Identity Integrity
+
+Project-level OpenCode configuration lives in `opencode.json` and
+`AGENTS.md`, with reusable skills under `.opencode/skills/`:
+
+| Skill | Purpose |
+|-------|---------|
+| `ks-data-pipeline` | Build/run the Rust data engine and validate shards |
+| `ks-model-conversion` | Convert CodeParrot/Qwen checkpoints with real provenance |
+| `ks-staged-training` | Staged freezing, LoRA/GaLore, gradient checkpointing, recovery |
+| `ks-inference-webui` | CPU/INT8 inference and WebUI serving |
+| `ks-verify-and-test` | Checkpoint verification, integrity checks, unittest suite |
+| `ks-model-identity-integrity` | Mandatory anti-impersonation / no-fake-training policy |
+
+Configured MCP servers:
+
+- **`ks-amc`** — local, dependency-free read-only stdio MCP server
+  (`.opencode/mcp/ks_amc_mcp.py`) exposing `list_configs`,
+  `list_checkpoints`, `inspect_checkpoint`, `list_scripts`, `project_status`,
+  `identity_policy`, and `audit_checkpoints`. It reads actual files on disk and
+  reports missing/partial artifacts rather than inventing results.
+- **`context7`** — remote documentation MCP server
+  (`https://mcp.context7.com/mcp`).
+
+**Identity and honesty policy:** the model identity is **KS AMC Flash**
+(**KS AMC V1 Looping Flash**). Skills, MCP tools, and WebUI replies must never
+impersonate another real model (Qwen, CodeParrot, GPT, etc.) and must never
+fake or claim training of other real models. Converted checkpoints must
+disclose their real `converted_from` source; weight conversion (step 0) is not
+training and must not be described as such. See
+`.opencode/skills/ks-model-identity-integrity/SKILL.md` and `AGENTS.md`.
 
 ## Data Pipeline (Rust)
 

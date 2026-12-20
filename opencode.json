@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "ks-amc": {
+        "type": "local",
+        "command": ["python3", ".opencode/mcp/ks_amc_mcp.py"],
+        "cwd": ".",
+        "environment": {
+          "PYTHONUNBUFFERED": "1"
+        }
+      },
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp"
+      }
+    }
+  }
+}
