@@ -247,7 +247,9 @@ def main() -> int:
         flush=True,
     )
 
-    tokenizer_path = str(base_checkpoint.parent)
+    tokenizer_path = str(
+        base_checkpoint if base_checkpoint.is_dir() else base_checkpoint.parent
+    )
     tokenizer = load_chat_tokenizer(tokenizer_path)
     print("Building real filtered dataset...", flush=True)
     data_time = time.time()
