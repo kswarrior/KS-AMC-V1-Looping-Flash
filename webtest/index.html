@@ -500,10 +500,21 @@
       const typingDiv = showTyping();
 
       try {
+        const requestBody = { message: text, history };
+        if (serverMode === 'qwen_chat' && !agentOptions.hidden) {
+          requestBody.response_format = responseFormat.value;
+          requestBody.max_tokens = Number(maxTokensInput.value) || 96;
+          if (jsonSchemaInput.value.trim()) {
+            requestBody.json_schema = JSON.parse(jsonSchemaInput.value);
+          }
+          if (toolsInput.value.trim()) {
+            requestBody.tools = JSON.parse(toolsInput.value);
+          }
+        }
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text, history })
+          body: JSON.stringify(requestBody)
         });
 
         typingDiv.remove();
@@ -519,6 +530,12 @@
           history.push({ role: 'assistant', content: reply });
           if (history.length > 24) history.splice(0, history.length - 24);
           addMessage('assistant', reply);
+          if (data.mode === 'structured_json' && data.json_valid === false) {
+            addMessage('system', `JSON validation: ${(data.json_errors || []).join('; ') || 'invalid'}`, true);
+          }
+          if (data.mode === 'tools' && data.tool_parse_valid === false) {
+            addMessage('system', `Tool-call parse: ${(data.tool_errors || []).join('; ') || 'invalid'}`, true);
+          }
         } else {
           addMessage('system', `Error: ${data.error || response.status + ' ' + response.statusText}`, true);
         }
