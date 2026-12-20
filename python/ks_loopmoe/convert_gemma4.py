@@ -36,7 +36,6 @@ from __future__ import annotations
 import gc
 import json
 import os
-import resource
 import shutil
 import time
 from pathlib import Path
@@ -46,12 +45,12 @@ import torch
 import yaml
 
 from .checkpoint import (
-    INTEGRITY_NAME,
     SAFETENSORS_NAME,
     build_integrity_manifest,
     compute_file_sha256,
     tensor_sha256,
     verify_checkpoint_integrity,
+    write_checkpoint_metadata,
     write_integrity_manifest,
 )
 from .config import KSAMCV1Config
@@ -62,11 +61,11 @@ from .streaming_safetensors import (
     StreamingSafetensorsWriter,
     iter_source_tensor_bytes,
     read_safetensors_header,
+    safetensors_dtype,
 )
 
 SOURCE_REPO = "WaylonJBrown/Maq-1.0-4B-SWE"
 SOURCE_REVISION = "f703e1c2cb0c9b8e25e0426ef42e853c7fa27d92"
-DEFAULT_DOWNLOAD_DIR = "models/maq_1_0_4b_swe"
 TOKENIZER_FILES = (
     "tokenizer.json",
     "tokenizer_config.json",
@@ -79,12 +78,6 @@ EXCLUDED_PREFIXES = (
     "model.embed_vision.",
     "model.embed_audio.",
 )
-DEFAULT_PROMPTS = [
-    "def solve_bug(issue):\n",
-    "import numpy as np\n",
-    "// TODO: fix the off-by-one error\nfunction index(items, i) {",
-    "# Debug this Python function\ndef fibonacci(n):\n",
-]
 
 
 def load_source_config(source_dir: Path) -> Dict[str, Any]:
@@ -193,7 +186,7 @@ def build_target_config(
         "expert_lora_rank": expert_lora_rank,
         "source_repo": SOURCE_REPO,
         "source_revision": SOURCE_REVISION,
-        "excluded_source_components": list(EXCLUDED_PREFIXES) + ["* (wildcard prefixes)"],
+        "excluded_source_components": list(EXCLUDED_PREFIXES),
     }
 
     source_max_pos = int(text.get("max_position_embeddings", 131072))
@@ -244,15 +237,14 @@ def build_target_config(
 def build_conversion_plan(
     config: KSAMCV1Config,
     spec: Gemma4Spec,
-    source_header: Dict[str, Any],
     source_keys: set,
 ) -> Dict[str, Any]:
     """Classify every target tensor as identity-copy / transform / new.
 
     Returns a plan dict with ``identity`` (target -> source key),
-    ``transform`` (target -> source key, scaled), ``generated`` (target ->
-    description) and ``excluded_source`` (source keys deliberately not
-    mapped), so the writer and the reports share one source of truth.
+    ``transform`` (target -> (source key, factor)), ``generated`` (target ->
+    description), ``excluded_source`` and ``mapped_source`` so the writer and
+    the reports share one source of truth.
     """
     identity: Dict[str, str] = {}
     transform: Dict[str, Tuple[str, str]] = {}
@@ -261,7 +253,9 @@ def build_conversion_plan(
     lm = "model.language_model."
     identity["tok_emb.weight"] = lm + "embed_tokens.weight"
     identity["per_layer_tok_emb.weight"] = lm + "embed_tokens_per_layer.weight"
-    identity["per_layer_model_projection.weight"] = lm + "per_layer_model_projection.weight"
+    identity["per_layer_model_projection.weight"] = (
+        lm + "per_layer_model_projection.weight"
+    )
     identity["per_layer_projection_norm.weight"] = lm + "per_layer_projection_norm.weight"
     identity["final_norm.weight"] = lm + "norm.weight"
 
@@ -307,9 +301,7 @@ def build_conversion_plan(
             if key not in source_keys:
                 raise RuntimeError(f"Missing source tensor: {key}")
         expert_kinds = [("shared_experts", j) for j in range(spec.num_shared_experts)]
-        expert_kinds += [
-            ("routed_experts", j) for j in range(block.num_routed_experts)
-        ]
+        expert_kinds += [("routed_experts", j) for j in range(block.num_routed_experts)]
         for kind, j in expert_kinds:
             base = f"{path}.moe.{kind}.{j}"
             identity[f"{base}.gate_proj.weight"] = gate_key
@@ -324,8 +316,6 @@ def build_conversion_plan(
             generated[f"{path}.loop_gate"] = "ones (new recurrent iteration gate)"
 
     excluded = sorted(k for k in source_keys if k.startswith(EXCLUDED_PREFIXES))
-    mapped = set(identity) | set(transform) | set(generated)
-    # Source keys that are neither mapped nor excluded would be a bug.
     mapped_source = set(identity.values()) | {k for k, _ in transform.values()}
     unmapped_source = sorted(
         k
@@ -340,8 +330,9 @@ def build_conversion_plan(
         "transform": transform,
         "generated": generated,
         "excluded_source": excluded,
+        "mapped_source": sorted(mapped_source),
         "mapped_source_count": len(mapped_source),
-        "target_count": len(mapped),
+        "target_count": len(identity) + len(transform) + len(generated),
     }
 
 
@@ -366,7 +357,7 @@ def stream_convert(
     output_path: Path,
     config: KSAMCV1Config,
     seed: int = 42,
-    chunk_rows: int = 16384,
+    header_metadata: Optional[Dict[str, Any]] = None,
     progress=None,
 ) -> Dict[str, Any]:
     """Write the converted checkpoint with bounded RAM.
@@ -374,16 +365,17 @@ def stream_convert(
     Identity-mapped tensors are copied as raw bytes straight from the source
     file (chunked for the multi-GB embedding tables); transformed tensors are
     materialised one at a time; new tensors are generated from a seeded
-    generator.  Peak extra RAM is one chunk/tensor, never the full model.
+    generator.  Peak extra RAM is one tensor/chunk, never the full model.
     """
     spec = Gemma4Spec.from_config(config)
     weights_path = Path(source_dir) / "model.safetensors"
     header, data_start = read_safetensors_header(weights_path)
     source_keys = {k for k in header if k != "__metadata__"}
-    plan = build_conversion_plan(config, spec, header, source_keys)
+    plan = build_conversion_plan(config, spec, source_keys)
 
     # Enumerate target names/shapes/dtypes from a meta model (zero memory).
     dtype = torch.bfloat16 if config.compute_dtype == "bfloat16" else torch.float32
+    target_st_dtype = safetensors_dtype(dtype)
     prev_default = torch.get_default_dtype()
     try:
         torch.set_default_dtype(dtype)
@@ -397,134 +389,74 @@ def stream_convert(
     del model
     gc.collect()
 
-    target_names = list(target_state.keys())
-    # lm_head is an alias of tok_emb (tied); safetensors cannot store both.
     aliases: Dict[str, str] = {}
     if config.tie_word_embeddings:
         aliases["lm_head.weight"] = "tok_emb.weight"
-    write_names = [n for n in target_names if n not in aliases]
+    write_names = [n for n in target_state if n not in aliases]
 
-    planned = set()
-    for name in write_names:
-        if name in planned:
-            continue
-        planned.add(name)
-    # Every planned target must be covered by the plan.
-    uncovered = [n for n in write_names if n not in plan["identity"] and n not in plan["transform"] and n not in plan["generated"]]
+    uncovered = [
+        n
+        for n in write_names
+        if n not in plan["identity"] and n not in plan["transform"] and n not in plan["generated"]
+    ]
     if uncovered:
         raise RuntimeError(f"Target tensors without conversion plan: {uncovered[:20]}")
 
     generator = torch.Generator().manual_seed(int(seed))
-    tmp_meta = {
-        "format": "ks_amc_v1_loopmoe",
-    }
     writer = StreamingSafetensorsWriter(output_path)
     for name in write_names:
         tensor = target_state[name]
         writer.plan(name, tuple(tensor.shape), tensor.dtype)
-    writer.seal(metadata=tmp_meta)
+    writer.seal(metadata=header_metadata or {"format": "ks_amc_v1_loopmoe"})
 
-    written_identity = 0
-    written_transform = 0
-    written_generated = 0
-    half_cache: Dict[str, torch.Tensor] = {}
-
-    def get_half_scaled(src_key: str) -> torch.Tensor:
-        cached = half_cache.get(src_key)
-        if cached is None:
-            t = _source_tensor(source_dir, header, data_start, src_key)
-            cached = (t * 0.5).to(dtype)
-            half_cache[src_key] = cached
-            del t
-        return cached
-
+    counts = {"identity": 0, "transform": 0, "generated": 0}
     for name in write_names:
         if name in plan["identity"]:
             src_key = plan["identity"][name]
             info = header[src_key]
-            src_dtype = info["dtype"]
-            target_dtype = writer._plan[writer._write_index]["st_dtype"]
-            if src_dtype != target_dtype:
+            if info["dtype"] != target_st_dtype:
                 raise RuntimeError(
-                    f"Dtype change required for identity copy {name}: {src_dtype} -> {target_dtype}"
+                    f"Dtype change required for identity copy {name}: "
+                    f"{info['dtype']} -> {target_st_dtype}"
                 )
-            shape = tuple(info["shape"])
-            numel = 1
-            for d in shape:
-                numel *= d
-            element_bytes = 2 if src_dtype == "BF16" else 4
-            total_bytes = numel * element_bytes
-            if total_bytes <= 256 * 1024 * 1024:
-                # Small enough to stream in one pass of chunks.
-                writer.write_raw_bytes(
-                    name,
-                    iter_source_tensor_bytes(
-                        weights_path, header, data_start, src_key,
-                        chunk_bytes=max(1 << 20, total_bytes // 8 or 1 << 20),
-                    ),
-                )
-            else:
-                # Huge tensor (e.g. the 5.6 GB PLE table): identity byte copy
-                # in large chunks straight from the file.
-                writer.write_raw_bytes(
-                    name,
-                    iter_source_tensor_bytes(
-                        weights_path, header, data_start, src_key,
-                        chunk_bytes=128 * 1024 * 1024,
-                    ),
-                )
-            written_identity += 1
+            writer.write_raw_bytes(
+                name,
+                iter_source_tensor_bytes(
+                    weights_path, header, data_start, src_key,
+                    chunk_bytes=128 * 1024 * 1024,
+                ),
+            )
+            counts["identity"] += 1
         elif name in plan["transform"]:
             src_key, factor = plan["transform"][name]
             if factor != "0.5":
                 raise ValueError(f"Unsupported transform factor: {factor}")
-            tensor = get_half_scaled(src_key)
+            from safetensors import safe_open
+
+            with safe_open(str(weights_path), framework="pt", device="cpu") as f:
+                tensor = f.get_tensor(src_key)
+            # BF16 * 0.5 is exact (exponent decrement, no mantissa change).
+            tensor = (tensor * 0.5).to(dtype)
             writer.write_tensor(name, tensor)
-            written_transform += 1
+            del tensor
+            counts["transform"] += 1
         else:
             shape = tuple(target_state[name].shape)
             tensor = _init_generated_tensor(
                 name, shape, dtype, generator, config.initializer_range
             )
             writer.write_tensor(name, tensor)
-            written_generated += 1
+            counts["generated"] += 1
         if progress is not None:
             progress(name, writer.bytes_written)
 
-    finish_info = {
-        "aliases": aliases,
-        "identity_tensors": written_identity,
-        "transform_tensors": written_transform,
-        "generated_tensors": written_generated,
-        "planned_tensors": len(write_names),
-    }
     writer.finish()
-    # Persist the alias map + plan summary for the loader/reports.
     return {
-        "finish": finish_info,
-        "plan_summary": {
-            "identity": len(plan["identity"]),
-            "transform": len(plan["transform"]),
-            "generated": len(plan["generated"]),
-            "excluded_source": len(plan["excluded_source"]),
-            "mapped_source_count": plan["mapped_source_count"],
-        },
-        "excluded_source": plan["excluded_source"],
-        "generated": plan["generated"],
+        "aliases": aliases,
+        "counts": counts,
+        "planned_tensors": len(write_names),
+        "plan": plan,
     }
-
-
-def _source_tensor(
-    source_dir: Path,
-    header: Dict[str, Any],
-    data_start: int,
-    key: str,
-) -> torch.Tensor:
-    """Materialise one source tensor (used only for small transforms)."""
-    from safetensors import safe_open
-
-    with safe_open(str(Path(source_dir) / "model.safetensors"), framework="pt", device="cpu") as f:
-        return f.get_tensor(key)
 
 
 def save_tokenizer_and_configs(
@@ -587,7 +519,7 @@ def validate_tokenizer(source_dir: Path, output_dir: Path, vocab_size: int) -> D
         "import numpy as np\n",
         "// JavaScript function\n",
         "Hello world! 123",
-        "<bos>User: fix the bug<eos>",
+        "def solve(issue: str) -> str:",
     ]
     ids_match = True
     sample_ids = {}
@@ -641,25 +573,26 @@ def validate_tokenizer(source_dir: Path, output_dir: Path, vocab_size: int) -> D
         "tokenizer_files": file_records,
         "files_preserved_byte_identical": files_equal,
         "sample_token_ids": sample_ids,
-        "passed": passed,
     }
     if not passed:
         raise RuntimeError(f"Tokenizer validation failed: {result}")
+    result["passed"] = passed
     return result
 
 
 def build_source_integrity_info(
     source_dir: Path,
     plan: Dict[str, Any],
+    source_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Hash the source weights file and every mapped source tensor."""
     weights_path = Path(source_dir) / "model.safetensors"
     from safetensors import safe_open
 
-    mapped_source = set(plan["identity"].values()) | {k for k, _ in plan["transform"].values()}
+    mapped_source = plan["mapped_source"]
     tensor_hashes: Dict[str, Dict[str, Any]] = {}
     with safe_open(str(weights_path), framework="pt", device="cpu") as f:
-        for key in sorted(mapped_source):
+        for key in mapped_source:
             tensor = f.get_tensor(key)
             tensor_hashes[key] = {
                 "sha256": tensor_sha256(tensor),
@@ -669,9 +602,11 @@ def build_source_integrity_info(
             }
             del tensor
     return {
+        "repo": SOURCE_REPO,
+        "revision": SOURCE_REVISION,
         "path": str(weights_path),
         "size_bytes": weights_path.stat().st_size,
-        "sha256": compute_file_sha256(weights_path),
+        "sha256": source_sha256 or compute_file_sha256(weights_path),
         "loaded_with_mmap": True,
         "mapped_source_tensor_hashes": tensor_hashes,
     }
@@ -694,7 +629,6 @@ def convert_gemma4_maq(
     seed: int = 42,
     threads: int = 4,
     num_source_layers: Optional[int] = None,
-    skip_reference: bool = True,
 ) -> Dict[str, Any]:
     """Convert Maq-1.0-4B-SWE (Gemma 4 E4B) into KS AMC V1 Looping Flash."""
     cpu_thread_info = configure_cpu_threads(threads if threads > 0 else 4)
@@ -717,7 +651,7 @@ def convert_gemma4_maq(
     config_out_path = Path(config_out) if config_out else None
 
     source_config = load_source_config(source_dir)
-    print(f"Source config: {source_dir}", flush=True)
+    print(f"Source checkpoint: {source_dir}", flush=True)
     config = build_target_config(
         source_config,
         num_prefix_blocks=num_prefix_blocks,
@@ -749,7 +683,7 @@ def convert_gemma4_maq(
     snap = record_stage("source_header_only")
     print(
         f"Source weights: {weights_path.stat().st_size / 1e9:.2f} GB "
-        f"({snap['current_rss_mb']:.1f} MB RSS; header-only inspection)",
+        f"({snap['current_rss_mb']:.1f} MB RSS; header-only inspection so far)",
         flush=True,
     )
 
@@ -759,12 +693,63 @@ def convert_gemma4_maq(
             f"Refusing to overwrite existing checkpoint: {checkpoint_path}"
         )
 
+    # Hash the source file once (streamed) for provenance.
+    print("Hashing source weights file (provenance)...", flush=True)
+    source_sha256 = compute_file_sha256(weights_path)
+    print(f"Source SHA-256: {source_sha256}", flush=True)
+    snap = record_stage("source_file_hashed")
+
+    meta_payload = {
+        "format": "ks_amc_v1_loopmoe",
+        "identity": {
+            "full_name": FULL_MODEL_NAME,
+            "ai_name": AI_NAME,
+            "architecture": "KS AMC V1 Looping Flash (LoopMoE, Gemma-4 derived)",
+        },
+        "model_config": config.to_dict(),
+        "step": 0,
+        "metrics": {"converted_from": SOURCE_REPO},
+        "conversion": {
+            "source_repo": SOURCE_REPO,
+            "source_revision": SOURCE_REVISION,
+            "source_weights_sha256": source_sha256,
+            "checkpoint_format": "safetensors",
+            "loading": "memory_mapped_tensor_by_tensor",
+            "streaming_writer": True,
+        },
+        "shared_aliases": {"lm_head.weight": "tok_emb.weight"},
+    }
+
     print("Streaming conversion (bounded RAM)...", flush=True)
-    stream_result = stream_convert(source_dir, checkpoint_path, config, seed=seed)
+
+    def _progress(name: str, nbytes: int) -> None:
+        if writer_state["last"] is None or time.time() - writer_state["last"] > 30:
+            writer_state["last"] = time.time()
+            print(
+                f"  wrote {name} ({nbytes / 1e9:.2f} GB streamed, "
+                f"{memory_snapshot()['current_rss_mb']:.0f} MB RSS)",
+                flush=True,
+            )
+
+    writer_state = {"last": None}
+    stream_result = stream_convert(
+        source_dir,
+        checkpoint_path,
+        config,
+        seed=seed,
+        header_metadata={
+            "format": "ks_amc_v1_loopmoe",
+            "ks_amc_meta": json.dumps(meta_payload, separators=(",", ":")),
+        },
+        progress=_progress,
+    )
     snap = record_stage("streamed_checkpoint_written")
     print(
-        f"Wrote {stream_result['finish']['planned_tensors']} tensors "
-        f"({snap['current_rss_mb']:.1f} MB RSS, peak {snap['peak_rss_mb']:.1f} MB)",
+        f"Wrote {stream_result['planned_tensors']} tensors "
+        f"(identity={stream_result['counts']['identity']}, "
+        f"transform={stream_result['counts']['transform']}, "
+        f"generated={stream_result['counts']['generated']}; "
+        f"peak RSS {snap['peak_rss_mb']:.1f} MB)",
         flush=True,
     )
 
@@ -774,17 +759,19 @@ def convert_gemma4_maq(
     tokenizer_checks = validate_tokenizer(source_dir, output_path, config.vocab_size)
     snap = record_stage("tokenizer_validated")
 
-    # Read back through safetensors + full integrity manifest.
-    source_integrity = build_source_integrity_info(source_dir, stream_result_plan(stream_result))
+    source_integrity = build_source_integrity_info(
+        source_dir, stream_result["plan"], source_sha256=source_sha256
+    )
     snap = record_stage("source_hashes_computed")
+
     integrity_manifest = build_integrity_manifest(
         checkpoint_path,
-        source_info={"repo": SOURCE_REPO, "revision": SOURCE_REVISION},
+        source_info=source_integrity,
         extra={
             "conversion": {
                 "source_repo": SOURCE_REPO,
-                "mapped_source_tensors": stream_result["plan_summary"]["mapped_source_count"],
-                "excluded_source_tensors": stream_result["plan_summary"]["excluded_source"],
+                "mapped_source_tensors": stream_result["plan"]["mapped_source_count"],
+                "excluded_source_tensors": len(stream_result["plan"]["excluded_source"]),
                 "target_unique_blocks": config.num_unique_blocks,
                 "target_effective_depth": config.effective_depth,
             }
@@ -800,32 +787,6 @@ def convert_gemma4_maq(
         f"file sha256={integrity_manifest['checkpoint_sha256'][:12]}...",
         flush=True,
     )
-
-    # Write checkpoint metadata sidecar (identity/config/aliases) without
-    # rewriting the huge weights file.
-    meta_payload = {
-        "format": "ks_amc_v1_loopmoe",
-        "identity": {
-            "full_name": FULL_MODEL_NAME,
-            "ai_name": AI_NAME,
-            "architecture": "KS AMC V1 Looping Flash (LoopMoE, Gemma-4 derived)",
-        },
-        "model_config": config.to_dict(),
-        "step": 0,
-        "metrics": {"converted_from": SOURCE_REPO},
-        "conversion": {
-            "source_repo": SOURCE_REPO,
-            "source_revision": SOURCE_REVISION,
-            "source_weights_sha256": integrity_manifest["source"]["sha256"]
-            if "source" in integrity_manifest
-            else None,
-            "checkpoint_format": "safetensors",
-            "loading": "memory_mapped_tensor_by_tensor",
-            "shared_aliases": stream_result["finish"]["aliases"],
-            "streaming_writer": True,
-        },
-    }
-    from .checkpoint import write_checkpoint_metadata
 
     write_checkpoint_metadata(checkpoint_path, meta_payload)
 
@@ -845,6 +806,7 @@ def convert_gemma4_maq(
             "local_dir": str(source_dir),
             "weights_file": str(weights_path),
             "weights_size_bytes": weights_path.stat().st_size,
+            "weights_sha256": source_sha256,
             "config": source_config,
         },
         "target_config": config.to_dict(),
@@ -856,9 +818,15 @@ def convert_gemma4_maq(
             "integrity_manifest": str(integrity_path),
             "tensor_count": integrity_manifest["tensor_count"],
         },
-        "conversion_plan": stream_result["plan_summary"],
-        "excluded_source_tensors": stream_result["excluded_source"],
-        "generated_tensors": stream_result["generated"],
+        "conversion_plan": {
+            "identity": len(stream_result["plan"]["identity"]),
+            "transform": len(stream_result["plan"]["transform"]),
+            "generated": len(stream_result["plan"]["generated"]),
+            "excluded_source": len(stream_result["plan"]["excluded_source"]),
+            "mapped_source_count": stream_result["plan"]["mapped_source_count"],
+        },
+        "excluded_source_prefixes": list(EXCLUDED_PREFIXES),
+        "generated_tensors": stream_result["plan"]["generated"],
         "tokenizer_validation": tokenizer_checks,
         "integrity_validation": {
             "manifest_path": str(integrity_path),
@@ -893,12 +861,3 @@ def convert_gemma4_maq(
         flush=True,
     )
     return report
-
-
-def stream_result_plan(stream_result: Dict[str, Any]) -> Dict[str, Any]:
-    """Reconstruct the plan dict shape expected by integrity helpers."""
-    return {
-        "identity": {},
-        "transform": {},
-        "excluded_source": stream_result["excluded_source"],
-    }
