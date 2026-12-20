@@ -426,10 +426,10 @@ def generate_structured_json(
     schema_text = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
     base_system = system_prompt if system_prompt is not None else DEFAULT_SYSTEM_PROMPT
     system = (
-        f"{base_system}\n"
-        "Respond with ONLY a single valid JSON value and no Markdown or prose. "
-        "It must conform to this JSON Schema:\n"
-        f"{schema_text}"
+        f"{base_system}\n\n"
+        "Return ONLY one valid JSON value (no Markdown fences or explanation) "
+        "that conforms to this JSON Schema:\n<json_schema>\n"
+        f"{schema_text}\n</json_schema>"
     )
     messages = [
         {"role": "system", "content": system},
@@ -527,15 +527,31 @@ def parse_tool_calls(
     calls: List[Dict[str, Any]] = []
     errors: List[str] = []
     blocks = TOOL_CALL_RE.findall(text or "")
+    used_tags = bool(blocks)
+    raw_json_fallback = False
     if not blocks:
         # Accept a final unclosed block as a common small-model output, but
         # still try to parse its JSON object.
         marker = (text or "").find("<tool_call>")
         if marker >= 0:
+            used_tags = True
             tail = text[marker + len("<tool_call>"):]
             value, parse_errors = extract_json_value(tail)
             if value is not None and not parse_errors:
                 blocks = [json.dumps(value)]
+        else:
+            # Some small models emit the bare {"name":..., "arguments":...}
+            # object without the XML wrapper.  Accept it as a tool call but
+            # report that XML tags were not used so callers can measure it.
+            value, parse_errors = extract_json_value(text or "")
+            if (
+                not parse_errors
+                and isinstance(value, dict)
+                and isinstance(value.get("name"), str)
+                and isinstance(value.get("arguments", {}), (dict, str))
+            ):
+                blocks = [json.dumps(value)]
+                raw_json_fallback = True
 
     for index, block in enumerate(blocks):
         block_text = block.strip()
@@ -593,6 +609,8 @@ def parse_tool_calls(
         "tool_calls": calls,
         "errors": errors,
         "raw_blocks": blocks,
+        "used_tool_call_tags": bool(used_tags and not raw_json_fallback),
+        "raw_json_fallback": bool(raw_json_fallback),
     }
 
 
@@ -646,5 +664,7 @@ def generate_with_tools(
         "tool_calls": parsed["tool_calls"],
         "tool_parse_valid": parsed["valid"],
         "tool_errors": parsed["errors"],
+        "tool_used_tags": parsed["used_tool_call_tags"],
+        "tool_raw_json_fallback": parsed["raw_json_fallback"],
         "tool_results": tool_results,
     }
