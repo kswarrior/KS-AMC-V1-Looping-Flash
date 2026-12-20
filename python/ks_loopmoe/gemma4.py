@@ -452,7 +452,11 @@ class Gemma4Expert(nn.Module):
         h = F.gelu(self.gate_proj(x), approximate="tanh") * self.up_proj(x)
         out = self.down_proj(h)
         if self.lora_rank > 0:
-            out = out + (h @ self.lora_A.t()) @ self.lora_B.t()
+            # Low-rank delta may live in fp32 (trainable) over bf16 states;
+            # cast at use time so the cast stays in the autograd graph.
+            a = self.lora_A if self.lora_A.dtype == h.dtype else self.lora_A.to(h.dtype)
+            b = self.lora_B if self.lora_B.dtype == h.dtype else self.lora_B.to(h.dtype)
+            out = out + (h @ a.t()) @ b.t()
         return out
 
 
@@ -499,6 +503,10 @@ class Gemma4MoELayer(nn.Module):
         aux_loss = torch.zeros((), device=x.device, dtype=x.dtype)
         if self.router is not None:
             router_logits, expert_weights, expert_indices = self.router(x)
+            # Keep expert weighting in the activation dtype even when the
+            # router runs in fp32 (trainable fp32 routers over bf16 states).
+            if expert_weights.dtype != x_flat.dtype:
+                expert_weights = expert_weights.to(x_flat.dtype)
             routed_output = torch.zeros_like(x_flat)
             for expert_idx in range(self.num_routed):
                 mask = (expert_indices == expert_idx).any(dim=-1)

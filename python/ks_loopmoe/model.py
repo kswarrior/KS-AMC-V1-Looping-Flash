@@ -361,9 +361,12 @@ class TopKRouter(nn.Module):
         # x: [batch, seq, hidden]
         batch, seq, hidden = x.shape
         x_flat = x.view(batch * seq, hidden)
-        
-        # Router logits
-        router_logits = self.router(x_flat)  # [batch*seq, num_experts]
+
+        # Router logits (cast the input when the router weight lives in a
+        # different dtype, e.g. fp32 trainable routers over bf16 activations).
+        weight_dtype = self.router.weight.dtype
+        router_input = x_flat if x_flat.dtype == weight_dtype else x_flat.to(weight_dtype)
+        router_logits = self.router(router_input)  # [batch*seq, num_experts]
         
         # Add jitter noise during training for exploration
         if self.training and self.jitter_noise > 0:
