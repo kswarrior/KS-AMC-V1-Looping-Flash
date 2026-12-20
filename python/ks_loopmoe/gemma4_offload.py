@@ -426,7 +426,9 @@ class OffloadedGemma4Engine:
             raise ValueError(f"Unsupported Gemma-4 RoPE type: {rope_type}")
         positions = torch.arange(offset, offset + seq_len, dtype=torch.float32)
         freqs = torch.outer(positions, inv_freq)
-        out = (freqs.cos().to(self.dtype), freqs.sin().to(self.dtype))
+        # Keep cos/sin in fp32: apply_rotary_emb upcasts activations and
+        # rotates in fp32, exactly like the reference-validated module path.
+        out = (freqs.cos(), freqs.sin())
         if len(self._cos_sin_cache) < 512:
             self._cos_sin_cache[key] = out
         return out
