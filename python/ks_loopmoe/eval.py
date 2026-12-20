@@ -45,7 +45,12 @@ def evaluate_perplexity(
     total_aux_loss = 0.0
     batches = 0
     
-    dtype = torch.bfloat16 if config.compute_dtype == "bfloat16" else torch.float16
+    if config.compute_dtype == "bfloat16":
+        dtype = torch.bfloat16
+    elif config.compute_dtype == "float16":
+        dtype = torch.float16
+    else:
+        dtype = torch.float32
     
     for batch in tqdm(dataloader, desc="Evaluating", total=max_batches):
         if len(batch) == 3:
@@ -142,17 +147,11 @@ def run_humaneval(
     device: Optional[torch.device] = None,
     max_samples: int = 100,
 ) -> Dict[str, float]:
-    """
-    Run HumanEval-style evaluation.
-    Requires HumanEval dataset in data_dir/humaneval.jsonl
-    """
-    # This is a placeholder - would need actual HumanEval integration
-    # For now, return dummy metrics
-    return {
-        "pass@1": 0.0,
-        "pass@10": 0.0,
-        "pass@100": 0.0,
-    }
+    """HumanEval evaluation is not implemented; never return placeholder scores."""
+    raise NotImplementedError(
+        "HumanEval evaluation is not implemented in this repository; "
+        "refusing to return fabricated metrics"
+    )
 
 
 def run_mbpp(
@@ -162,11 +161,11 @@ def run_mbpp(
     device: Optional[torch.device] = None,
     max_samples: int = 100,
 ) -> Dict[str, float]:
-    """Run MBPP evaluation."""
-    return {
-        "pass@1": 0.0,
-        "pass@10": 0.0,
-    }
+    """MBPP evaluation is not implemented; never return placeholder scores."""
+    raise NotImplementedError(
+        "MBPP evaluation is not implemented in this repository; "
+        "refusing to return fabricated metrics"
+    )
 
 
 def run_code_completion(
@@ -176,11 +175,11 @@ def run_code_completion(
     device: Optional[torch.device] = None,
     max_samples: int = 100,
 ) -> Dict[str, float]:
-    """Run code completion evaluation (e.g., CodeXGLUE)."""
-    return {
-        "exact_match": 0.0,
-        "edit_similarity": 0.0,
-    }
+    """CodeXGLUE-style evaluation is not implemented; no placeholder scores."""
+    raise NotImplementedError(
+        "Code completion benchmark evaluation is not implemented in this "
+        "repository; refusing to return fabricated metrics"
+    )
 
 
 def comprehensive_eval(
