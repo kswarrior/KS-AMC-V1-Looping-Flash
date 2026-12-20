@@ -864,22 +864,27 @@ class QwenAgentDataTests(unittest.TestCase):
             max_code=20,
             max_tools=30,
             max_json=20,
+            max_general=20,
             min_tokens=12,
             max_tokens=128,
             max_code_tokens=160,
             max_tool_tokens=768,
             max_json_tokens=384,
+            max_general_tokens=256,
             seed=42,
             val_fraction=0.1,
         )
         report = data["report"]
-        for source in ("codealpaca", "hermes_tools", "hermes_json"):
+        for source in ("codealpaca", "hermes_tools", "hermes_json", "alpaca_general"):
             self.assertEqual(len(report["datasets"][source]["sha256"]), 64)
             self.assertGreaterEqual(report["datasets"][source]["rows_total"], 0)
             self.assertLessEqual(
                 report["datasets"][source]["kept"],
                 report["datasets"][source]["examined"],
             )
+        # General conversational data must be present so chat behavior is not
+        # forgotten when fine-tuning on code/tool/JSON data.
+        self.assertGreater(report["examples_by_kind"].get("general_instruction", 0), 0)
         split = report["split"]
         self.assertEqual(
             split["train_prefix_exact"]["exact"], split["train_prefix_exact"]["total"]
