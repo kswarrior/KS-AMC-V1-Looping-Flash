@@ -82,7 +82,21 @@ class KSAMCEngine:
         self.full_name = identity.get("full_name", "KS AMC V1 Looping Flash")
         self.ai_name = identity.get("ai_name", "KS AMC Flash")
         self.conversion = ckpt.get("conversion", {})
-        self.training_metadata = ckpt.get("training", {})
+        training = ckpt.get("training", {})
+        training_eval = training.get("evaluation", {}) if isinstance(training, dict) else {}
+        self.training_metadata = {
+            "final_step": (training.get("training", {}) or {}).get("final_step")
+            if isinstance(training, dict)
+            else None,
+            "steps_completed": (training.get("training", {}) or {}).get("steps_completed")
+            if isinstance(training, dict)
+            else None,
+            "train_loss_last": training.get("train_loss_last")
+            if isinstance(training, dict)
+            else None,
+            "val_loss_before": (training_eval.get("before") or {}).get("val_loss"),
+            "val_loss_after": (training_eval.get("after") or {}).get("val_loss"),
+        }
         self.quantized_int8 = bool(int8)
         self.int8_report = None
         if int8:
