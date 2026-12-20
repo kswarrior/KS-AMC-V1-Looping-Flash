@@ -360,6 +360,21 @@ def verify_checkpoint(
                 vocab_size = tok.get_vocab_size()
                 expected_vocab = config.vocab_size if config is not None else None
                 vocab_ok = expected_vocab is None or vocab_size == expected_vocab
+                vocab_note = None
+                if not vocab_ok and isinstance(conversion_report, dict):
+                    # Qwen2.5 legitimately has a padded embedding/config vocab
+                    # larger than its tokenizer dictionary. Accept that only
+                    # when the conversion report explicitly verified both sizes
+                    # and the tokenizer vocabulary mapping.
+                    tv = conversion_report.get("tokenizer_validation") or {}
+                    if (
+                        tv.get("passed") is True
+                        and tv.get("vocab_dict_equal") is True
+                        and tv.get("tokenizer_vocab_size") == vocab_size
+                        and tv.get("config_vocab_size") == expected_vocab
+                    ):
+                        vocab_ok = True
+                        vocab_note = tv.get("vocab_size_note")
                 sample_ids = tok.encode("def hello_world():", add_special_tokens=False).ids
                 decoded = tok.decode(sample_ids, skip_special_tokens=False)
                 add(
@@ -370,6 +385,7 @@ def verify_checkpoint(
                     expected_vocab_size=expected_vocab,
                     eos_token_id=eos_id,
                     sample_token_ids=sample_ids[:8],
+                    **({"vocab_size_note": vocab_note} if vocab_note else {}),
                 )
                 for name in ("vocab.json", "merges.txt"):
                     if (tok_file.parent / name).exists():
