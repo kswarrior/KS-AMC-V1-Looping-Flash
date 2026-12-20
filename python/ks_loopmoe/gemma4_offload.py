@@ -214,6 +214,7 @@ class OffloadedGemma4Engine:
         self.conversion = meta.get("conversion") or {}
         self.training_metadata: Dict[str, Any] = {}
         self.overlay_meta: Optional[Dict[str, Any]] = None
+        self.trainable_state_meta: Optional[Dict[str, Any]] = None
 
         # Optional serving overlay (trained routers/loop-gates/LoRA).  The
         # 19 GB frozen weights are never rewritten: the overlay points at the
@@ -231,6 +232,7 @@ class OffloadedGemma4Engine:
             Path(trainable_state_path) if trainable_state_path is not None else None
         )
         skeleton_path: Optional[Path] = None
+        meta_path: Optional[Path] = None
         overlay_rank: Optional[int] = None
         payload: Optional[Dict[str, Tensor]] = None
         if overlay_path.exists():
@@ -249,6 +251,37 @@ class OffloadedGemma4Engine:
             skeleton_path = overlay_base / overlay.get(
                 "training_state_skeleton_file", "training_state_skeleton.json"
             )
+            meta_path = overlay_base / overlay.get(
+                "trainable_state_meta_file", "training_state_meta.json"
+            )
+            if overlay.get("trainable_state_meta_sha256"):
+                if not meta_path.exists():
+                    raise FileNotFoundError(
+                        f"Missing trainable state metadata: {meta_path}"
+                    )
+                actual_meta_sha = compute_file_sha256(meta_path)
+                if actual_meta_sha != overlay["trainable_state_meta_sha256"]:
+                    raise ValueError(
+                        "Trainable state metadata SHA-256 mismatch: "
+                        f"expected {overlay['trainable_state_meta_sha256']}, got {actual_meta_sha}"
+                    )
+            if meta_path.exists():
+                with open(meta_path, "r", encoding="utf-8") as fh:
+                    self.trainable_state_meta = json.load(fh)
+            if overlay.get("training_report_sha256"):
+                report_path = overlay_base / overlay.get(
+                    "training_report_file", "training_report.json"
+                )
+                if not report_path.exists():
+                    raise FileNotFoundError(
+                        f"Missing training report referenced by overlay: {report_path}"
+                    )
+                actual_report_sha = compute_file_sha256(report_path)
+                if actual_report_sha != overlay["training_report_sha256"]:
+                    raise ValueError(
+                        "Training report SHA-256 mismatch: "
+                        f"expected {overlay['training_report_sha256']}, got {actual_report_sha}"
+                    )
             if overlay.get("lora_rank") is not None:
                 overlay_rank = int(overlay["lora_rank"])
                 if lora_rank is not None and int(lora_rank) != overlay_rank:
@@ -299,6 +332,19 @@ class OffloadedGemma4Engine:
                 raise FileNotFoundError(
                     f"Missing training state skeleton next to {state_path}"
                 )
+            if (
+                self.overlay_meta is not None
+                and self.overlay_meta.get("training_state_skeleton_sha256")
+            ):
+                actual_skeleton_sha = compute_file_sha256(skeleton_path)
+                expected_skeleton_sha = self.overlay_meta[
+                    "training_state_skeleton_sha256"
+                ]
+                if actual_skeleton_sha != expected_skeleton_sha:
+                    raise ValueError(
+                        "Training state skeleton SHA-256 mismatch: "
+                        f"expected {expected_skeleton_sha}, got {actual_skeleton_sha}"
+                    )
             with open(skeleton_path, "r", encoding="utf-8") as fh:
                 skeleton = json.load(fh)
             restored = unpack_state_from_safetensors(state_path, skeleton)
