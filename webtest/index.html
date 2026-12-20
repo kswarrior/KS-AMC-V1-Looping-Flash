@@ -486,6 +486,23 @@
       const text = input.value.trim();
       if (!text || isGenerating) return;
 
+      const requestBody = { message: text, history };
+      if (serverMode === 'qwen_chat' && !agentOptions.hidden) {
+        requestBody.response_format = responseFormat.value;
+        requestBody.max_tokens = Number(maxTokensInput.value) || 96;
+        try {
+          if (jsonSchemaInput.value.trim()) {
+            requestBody.json_schema = JSON.parse(jsonSchemaInput.value);
+          }
+          if (toolsInput.value.trim()) {
+            requestBody.tools = JSON.parse(toolsInput.value);
+          }
+        } catch (err) {
+          addMessage('system', `Invalid agent options JSON: ${err.message || err}`, true);
+          return;
+        }
+      }
+
       isGenerating = true;
       sendBtn.disabled = true;
       input.disabled = true;
@@ -500,17 +517,6 @@
       const typingDiv = showTyping();
 
       try {
-        const requestBody = { message: text, history };
-        if (serverMode === 'qwen_chat' && !agentOptions.hidden) {
-          requestBody.response_format = responseFormat.value;
-          requestBody.max_tokens = Number(maxTokensInput.value) || 96;
-          if (jsonSchemaInput.value.trim()) {
-            requestBody.json_schema = JSON.parse(jsonSchemaInput.value);
-          }
-          if (toolsInput.value.trim()) {
-            requestBody.tools = JSON.parse(toolsInput.value);
-          }
-        }
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
