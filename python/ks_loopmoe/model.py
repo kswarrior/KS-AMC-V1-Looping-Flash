@@ -892,7 +892,100 @@ class KSAMCV1Model(nn.Module):
             next_input = next_token
 
         return generated
-    
+
+    @torch.inference_mode()
+    def generate_stream(
+        self,
+        input_ids: Tensor,
+        max_new_tokens: int,
+        temperature: float = 1.0,
+        top_k: Optional[int] = None,
+        top_p: float = 1.0,
+        eos_token_id: Optional[int | List[int] | Tuple[int, ...]] = None,
+    ):
+        """Streaming variant of :meth:`generate`.
+
+        Mirrors ``generate``'s KV-cache loop and sampling exactly, but yields
+        each new token id as it is produced (instead of returning the full
+        sequence) so callers such as the WebUI can stream partial output. It
+        stops after yielding a token that matches ``eos_token_id``.
+        """
+        self.eval()
+        max_len = self.config.max_sequence_length
+        if input_ids.shape[1] >= max_len:
+            raise ValueError(
+                f"Prompt length {input_ids.shape[1]} leaves no room within "
+                f"max_sequence_length {max_len}"
+            )
+
+        # Initialize KV cache for effective depth (recurrent iterations included).
+        num_effective_layers = (
+            len(self.prefix_blocks)
+            + len(self.recurrent_blocks) * self.config.num_recurrent_iterations
+            + len(self.suffix_blocks)
+        )
+        kv_cache = [None] * num_effective_layers
+
+        if eos_token_id is None:
+            eos_ids: List[int] = []
+        elif isinstance(eos_token_id, (list, tuple)):
+            eos_ids = [int(x) for x in eos_token_id]
+        else:
+            eos_ids = [int(eos_token_id)]
+        eos_tensor = (
+            torch.tensor(eos_ids, dtype=torch.long, device=input_ids.device)
+            if eos_ids
+            else None
+        )
+
+        next_input = input_ids
+        past_length = 0
+        max_new_tokens = min(int(max_new_tokens), max_len - input_ids.shape[1])
+
+        for _ in range(max_new_tokens):
+            outputs = self.forward(
+                next_input,
+                kv_cache=kv_cache,
+                use_cache=True,
+                return_aux_loss=False,
+                position_offset=past_length,
+            )
+            past_length += next_input.shape[1]
+
+            logits = outputs.logits[:, -1, :]
+            if temperature is not None and temperature > 0:
+                logits = logits / temperature
+
+                # Top-k filtering
+                if top_k is not None and top_k > 0:
+                    v, _ = torch.topk(logits, min(top_k, logits.shape[-1]))
+                    logits[logits < v[:, [-1]]] = -float('inf')
+
+                # Top-p (nucleus) filtering
+                if top_p < 1.0:
+                    sorted_logits, sorted_indices = torch.sort(logits, descending=True)
+                    cumprobs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+                    sorted_indices_to_remove = cumprobs > top_p
+                    sorted_indices_to_remove[:, 1:] = sorted_indices_to_remove[:, :-1].clone()
+                    sorted_indices_to_remove[:, 0] = 0
+                    indices_to_remove = sorted_indices_to_remove.scatter(
+                        1, sorted_indices, sorted_indices_to_remove
+                    )
+                    logits[indices_to_remove] = -float('inf')
+
+                probs = F.softmax(logits, dim=-1)
+                next_token = torch.multinomial(probs, num_samples=1)
+            else:
+                next_token = torch.argmax(logits, dim=-1, keepdim=True)
+
+            yield int(next_token[0, 0].item())
+
+            if eos_tensor is not None:
+                is_eos = (next_token.unsqueeze(-1) == eos_tensor).any(dim=-1).all()
+                if is_eos:
+                    break
+            next_input = next_token
+
     def num_parameters(self, count_embeddings: bool = True) -> int:
         """Count total parameters."""
         total = 0
