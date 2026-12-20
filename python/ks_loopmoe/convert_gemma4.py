@@ -679,22 +679,26 @@ def build_source_integrity_info(
     plan: Dict[str, Any],
     source_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Hash the source weights file and every mapped source tensor."""
-    weights_path = Path(source_dir) / "model.safetensors"
-    from safetensors import safe_open
+    """Hash the source weights file and every mapped source tensor.
 
+    Large tensors (e.g. the 5.6 GB per-layer embedding table) are hashed from
+    their contiguous file byte range so they are never materialised in RAM.
+    """
+    from .checkpoint import LARGE_TENSOR_HASH_THRESHOLD, _hash_tensor_entry, _numel_from_shape
+    from .streaming_safetensors import read_safetensors_header
+
+    weights_path = Path(source_dir) / "model.safetensors"
+    header, data_start = read_safetensors_header(weights_path)
     mapped_source = plan["mapped_source"]
     tensor_hashes: Dict[str, Dict[str, Any]] = {}
-    with safe_open(str(weights_path), framework="pt", device="cpu") as f:
-        for key in mapped_source:
-            tensor = f.get_tensor(key)
-            tensor_hashes[key] = {
-                "sha256": tensor_sha256(tensor),
-                "shape": list(tensor.shape),
-                "dtype": str(tensor.dtype).replace("torch.", ""),
-                "numel": int(tensor.numel()),
-            }
-            del tensor
+    for key in mapped_source:
+        info = header[key]
+        tensor_hashes[key] = {
+            "sha256": _hash_tensor_entry(weights_path, header, data_start, key),
+            "shape": list(info["shape"]),
+            "dtype": info["dtype"],
+            "numel": int(_numel_from_shape(info["shape"])),
+        }
     return {
         "repo": SOURCE_REPO,
         "revision": SOURCE_REVISION,

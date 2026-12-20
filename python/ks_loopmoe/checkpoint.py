@@ -295,6 +295,9 @@ def verify_checkpoint_integrity(
     if not file_sha_ok:
         errors.append("checkpoint file SHA-256 mismatch")
 
+    from .streaming_safetensors import read_safetensors_header
+
+    header, data_start = read_safetensors_header(path)
     tensor_errors: List[str] = []
     checked = 0
     with safe_open(str(path), framework="pt", device="cpu") as f:
@@ -310,17 +313,17 @@ def verify_checkpoint_integrity(
             for key, info in expected.items():
                 if key not in file_keys:
                     continue
-                t = f.get_tensor(key)
-                if list(t.shape) != info.get("shape"):
-                    tensor_errors.append(
-                        f"shape mismatch for {key}: {list(t.shape)} != {info.get('shape')}"
-                    )
-                    del t
+                if key not in header:
+                    tensor_errors.append(f"tensor {key} missing from file header")
                     continue
-                if tensor_sha256(t) != info.get("sha256"):
+                if list(header[key]["shape"]) != info.get("shape"):
+                    tensor_errors.append(
+                        f"shape mismatch for {key}: {list(header[key]['shape'])} != {info.get('shape')}"
+                    )
+                    continue
+                if _hash_tensor_entry(path, header, data_start, key, handle=f) != info.get("sha256"):
                     tensor_errors.append(f"tensor SHA-256 mismatch for {key}")
                 checked += 1
-                del t
     errors.extend(tensor_errors)
     passed = not errors
     report = {
