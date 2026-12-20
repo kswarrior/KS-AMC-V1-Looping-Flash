@@ -317,8 +317,8 @@ def collect_hermes_json(
         if schema_error is not None or schema is None:
             stats["rejected_parse"] += 1
             continue
-        data, parse_error = extract_json_value(assistant_value)
-        if parse_error is not None or data is None:
+        data, parse_errors = extract_json_value(assistant_value)
+        if parse_errors or data is None:
             stats["rejected_parse"] += 1
             continue
         schema_errors = validate_json_schema(data, schema)
