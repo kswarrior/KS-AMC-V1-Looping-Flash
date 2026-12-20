@@ -270,11 +270,13 @@ def main() -> int:
         max_code=args.max_code,
         max_tools=args.max_tools,
         max_json=args.max_json,
+        max_general=args.max_general,
         min_tokens=args.min_tokens,
         max_tokens=args.max_tokens,
         max_code_tokens=args.max_code_tokens,
         max_tool_tokens=args.max_tool_tokens,
         max_json_tokens=args.max_json_tokens,
+        max_general_tokens=args.max_general_tokens,
         seed=args.seed,
         val_fraction=0.1,
     )
