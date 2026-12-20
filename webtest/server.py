@@ -51,7 +51,16 @@ DEFAULT_TOKENIZER = ROOT / "tokenizer.json"
 class KSAMCEngine:
     """Loads a KS AMC V1 checkpoint and generates replies/code on CPU."""
 
-    def __init__(self, checkpoint_path=None, tokenizer_path=None, int8=False, keep_lm_head_fp32=False):
+    def __init__(
+        self,
+        checkpoint_path=None,
+        tokenizer_path=None,
+        int8=False,
+        keep_lm_head_fp32=False,
+        mode="auto",
+    ):
+        if mode not in ("auto", "legacy", "qwen"):
+            raise ValueError("mode must be one of: auto, legacy, qwen")
         checkpoint_path = Path(checkpoint_path or os.environ.get("KS_CHECKPOINT") or DEFAULT_CHECKPOINT)
         tokenizer_path = Path(tokenizer_path or os.environ.get("KS_TOKENIZER") or DEFAULT_TOKENIZER)
         if not checkpoint_path.exists():
@@ -73,6 +82,7 @@ class KSAMCEngine:
         self.full_name = identity.get("full_name", "KS AMC V1 Looping Flash")
         self.ai_name = identity.get("ai_name", "KS AMC Flash")
         self.conversion = ckpt.get("conversion", {})
+        self.training_metadata = ckpt.get("training", {})
         self.quantized_int8 = bool(int8)
         self.int8_report = None
         if int8:
@@ -80,23 +90,66 @@ class KSAMCEngine:
             self.model, self.int8_report = quantize_dynamic_int8(
                 self.model, exclude_names=exclude, inplace=True
             )
-        if tokenizer_path.is_dir():
-            tokenizer_path = tokenizer_path / "tokenizer.json"
-        self.tokenizer, self.eos_id = load_tokenizer(str(tokenizer_path))
-        self.max_context = self.config.max_sequence_length
-        self.is_code_model = (
-            ckpt.get("format") == "ks_amc_v1_loopmoe"
-            or "codeparrot" in str(self.conversion.get("source_repo", ""))
-            or bool(getattr(self.config, "use_learned_positions", False))
+
+        checkpoint_dir = (
+            self.checkpoint_path
+            if self.checkpoint_path.is_dir()
+            else self.checkpoint_path.parent
+        )
+        source_repo = str(self.conversion.get("source_repo", ""))
+        detected_qwen = (
+            "qwen" in source_repo.lower()
+            or bool(getattr(self.config, "qkv_bias", False))
+            and int(getattr(self.config, "vocab_size", 0)) >= 150000
+        )
+        if mode == "qwen":
+            self.is_qwen_chat = True
+        elif mode == "legacy":
+            self.is_qwen_chat = False
+        else:
+            self.is_qwen_chat = detected_qwen
+
+        if self.is_qwen_chat:
+            # The requested legacy tokenizer.json path is not applicable to
+            # Qwen checkpoints; use the checkpoint's official chat tokenizer.
+            if not str(tokenizer_path).endswith("tokenizer.json") or not tokenizer_path.exists():
+                tokenizer_path = checkpoint_dir
+            self.chat_tokenizer = load_chat_tokenizer(str(tokenizer_path))
+            self.tokenizer_path = str(
+                tokenizer_path if tokenizer_path.is_dir() else tokenizer_path.parent
+            )
+            self.tokenizer = None
+            self.eos_id = None
+            self.max_context = self.config.max_sequence_length
+            self.is_code_model = False
+        else:
+            self.chat_tokenizer = None
+            self.tokenizer_path = str(tokenizer_path)
+            if tokenizer_path.is_dir():
+                tokenizer_path = tokenizer_path / "tokenizer.json"
+            self.tokenizer, self.eos_id = load_tokenizer(str(tokenizer_path))
+            self.max_context = self.config.max_sequence_length
+            self.is_code_model = (
+                ckpt.get("format") == "ks_amc_v1_loopmoe"
+                or "codeparrot" in source_repo.lower()
+                or bool(getattr(self.config, "use_learned_positions", False))
+            )
+
+        self.mode = "qwen_chat" if self.is_qwen_chat else (
+            "code" if self.is_code_model else "chat"
         )
         self.lock = threading.Lock()
+        vocab_size = (
+            self.chat_tokenizer.get_vocab_size()
+            if self.chat_tokenizer is not None
+            else self.tokenizer.get_vocab_size()
+        )
         print(
             f"KS AMC model loaded: {self.full_name} / {self.ai_name} | "
             f"{self.parameter_count / 1e6:.2f}M params, "
-            f"step {self.step}, vocab {self.tokenizer.get_vocab_size()}, "
+            f"step {self.step}, vocab {vocab_size}, "
             f"context {self.max_context}, effective_depth {self.config.effective_depth}, "
-            f"format {self.checkpoint_format}, "
-            f"mode {'code' if self.is_code_model else 'chat'}"
+            f"format {self.checkpoint_format}, mode {self.mode}"
             + (f", dynamic INT8 ({self.int8_report['quantized_linear_count']} layers)" if self.int8_report else ""),
             flush=True,
         )
