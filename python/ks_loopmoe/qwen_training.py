@@ -299,14 +299,25 @@ def export_trained_serving_checkpoint(
         conversion["source_weights_sha256"] = str(source_sha)
 
     parameter_count = int(model.num_parameters())
+    training_run = training_summary.get("training") or {}
+    final_step = int(
+        training_summary.get("final_step")
+        or training_run.get("final_step")
+        or 0
+    )
+    train_loss_last = training_summary.get("train_loss_last")
+    if train_loss_last is None:
+        history = training_run.get("history") or []
+        if history and isinstance(history[-1], dict):
+            train_loss_last = history[-1].get("loss")
     metadata = {
         "format": "ks_amc_v1_loopmoe",
         "identity": identity,
         "model_config": config.to_dict(),
-        "step": int(training_summary.get("final_step") or 0),
+        "step": final_step,
         "metrics": {
-            "training_steps": int(training_summary.get("final_step") or 0),
-            "train_loss_last": training_summary.get("train_loss_last"),
+            "training_steps": final_step,
+            "train_loss_last": train_loss_last,
             "val_loss_before": (training_summary.get("evaluation") or {}).get(
                 "before", {}
             ).get("val_loss"),
