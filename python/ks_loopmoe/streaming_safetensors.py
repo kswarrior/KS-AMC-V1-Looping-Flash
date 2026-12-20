@@ -36,7 +36,7 @@ import json
 import os
 import struct
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple  # noqa: F401 (Optional used below)
 
 import torch
 
@@ -280,15 +280,20 @@ def iter_source_tensor_bytes(
     data_start: int,
     name: str,
     chunk_bytes: int = 64 * 1024 * 1024,
+    byte_limit: Optional[int] = None,
 ):
     """Yield raw byte chunks of one tensor from a safetensors file.
 
     Used for identity (untransformed) tensor copies so a multi-GB tensor can
-    be streamed without being materialised as a torch tensor.
+    be streamed without being materialised as a torch tensor.  ``byte_limit``
+    streams only the first N bytes (used for contiguous row-prefix slices of
+    row-major tensors).
     """
     info = header[name]
     begin, end = info["data_offsets"]
     length = end - begin
+    if byte_limit is not None:
+        length = min(length, int(byte_limit))
     with open(src_path, "rb") as fh:
         fh.seek(data_start + begin)
         remaining = length

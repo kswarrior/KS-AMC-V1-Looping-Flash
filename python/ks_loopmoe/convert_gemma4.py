@@ -59,6 +59,7 @@ from .gemma4 import Gemma4Spec
 from .inference import AI_NAME, FULL_MODEL_NAME
 from .streaming_safetensors import (
     StreamingSafetensorsWriter,
+    iter_sliced_column_bytes,
     iter_source_tensor_bytes,
     read_safetensors_header,
     safetensors_dtype,
@@ -487,13 +488,24 @@ def stream_convert(
             if name == "per_layer_tok_emb.weight" and target_shape != src_shape:
                 # Truncated build: the packed per-layer table is a column
                 # prefix of the source table; stream it in row chunks.
-                from .streaming_safetensors import iter_sliced_column_bytes
-
                 writer.write_raw_bytes(
                     name,
                     iter_sliced_column_bytes(
                         weights_path, header, data_start, src_key,
                         column_count=target_shape[1], chunk_rows=4096,
+                    ),
+                )
+            elif target_shape != src_shape:
+                # Contiguous row-prefix slice (e.g. per_layer_model_projection
+                # in truncated builds): stream only the leading rows' bytes.
+                element_bytes = 2 if info["dtype"] == "BF16" else 4
+                row_bytes = src_shape[1] * element_bytes
+                prefix_bytes = target_shape[0] * row_bytes
+                writer.write_raw_bytes(
+                    name,
+                    iter_source_tensor_bytes(
+                        weights_path, header, data_start, src_key,
+                        chunk_bytes=128 * 1024 * 1024, byte_limit=prefix_bytes,
                     ),
                 )
             else:
