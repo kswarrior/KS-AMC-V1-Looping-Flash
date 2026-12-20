@@ -213,49 +213,24 @@ def _load_training_state(
     engine: OffloadedGemma4Engine,
     optimizer: Optional[torch.optim.Optimizer],
 ) -> Tuple[int, int, Dict[str, Any]]:
+    """Restore trainable state, optimizer state and cursor from a resume point."""
     path = output_dir / "training_state.safetensors"
-    if not path.exists():
-        return 0, 0, {}
-    with open(output_dir / "training_state_meta.json", "r", encoding="utf-8") as fh:
-        meta = json.load(fh)
-    # Re-pack through the skeleton: read raw file to reconstruct nested state.
-    from safetensors import safe_open
-
-    with safe_open(str(path), framework="pt", device="cpu") as f:
-        keys = set(f.keys())
-
-        def unpack(value):
-            if isinstance(value, dict):
-                if value.get("__tensor__") in keys:
-                    return f.get_tensor(value["__tensor__"])
-                return {k: unpack(v) for k, v in value.items()}
-            if isinstance(value, list):
-                return [unpack(v) for v in value]
-            return value
-
-        # The skeleton was not persisted; rebuild by scanning the file for the
-        # known tensor-name pattern instead.  Simpler: reload via the packer's
-        # inverse using the stored meta plus direct key lookup.
-        trainable_payload = {}
-        for name in meta["param_names"]:
-            for prefix in ("trainable",):
-                pass
-        # Direct approach: the packer stored tensors as tensor_000000... keys
-        # referenced from the skeleton; without the skeleton we recover by
-        # name-matching the stored keys written alongside.  Instead we simply
-        # re-save with a JSON skeleton on save; here we load that skeleton.
     skeleton_path = output_dir / "training_state_skeleton.json"
-    if skeleton_path.exists():
-        with open(skeleton_path, "r", encoding="utf-8") as fh:
-            skeleton = json.load(fh)
-        restored = unpack_state_from_safetensors(path, skeleton)
-        engine.load_trainable_state(_state_from_payload(restored["trainable"]))
-        if optimizer is not None:
-            _restore_optimizer(optimizer, restored["optimizer"], engine.trainable_parameters())
-        return int(meta["step"]), int(meta["cursor"]), meta.get("rng", {})
-    raise FileNotFoundError(
-        f"Training state skeleton missing: {skeleton_path} (state cannot be restored safely)"
-    )
+    meta_path = output_dir / "training_state_meta.json"
+    if not path.exists() or not skeleton_path.exists() or not meta_path.exists():
+        raise FileNotFoundError(
+            f"Incomplete training state in {output_dir}: need "
+            "training_state.safetensors + skeleton + meta"
+        )
+    with open(meta_path, "r", encoding="utf-8") as fh:
+        meta = json.load(fh)
+    with open(skeleton_path, "r", encoding="utf-8") as fh:
+        skeleton = json.load(fh)
+    restored = unpack_state_from_safetensors(path, skeleton)
+    engine.load_trainable_state(_state_from_payload(restored["trainable"]))
+    if optimizer is not None:
+        _restore_optimizer(optimizer, restored["optimizer"], engine.trainable_parameters())
+    return int(meta["step"]), int(meta["cursor"]), meta.get("rng", {})
 
 
 def _state_from_payload(payload: Dict[str, Any]):
@@ -432,7 +407,6 @@ def train_gemma4(
             print("  validation:", val, flush=True)
         if step % config.save_every == 0 or step == config.max_steps:
             _persist(output_dir, engine, optimizer, step, cursor, param_names, history, val_before, corpus, config, aux_coef, start_time)
-            _save_skeleton(output_dir)
 
     val_after = evaluate_windows(engine, corpus.val_windows, aux_coef)
     report = _persist(
@@ -440,13 +414,6 @@ def train_gemma4(
         corpus, config, aux_coef, start_time, val_after=val_after,
     )
     return report
-
-
-def _save_skeleton(output_dir: Path) -> None:
-    # The packer returns a JSON skeleton; re-derive it cheaply by repacking a
-    # tiny probe is wasteful, so we instead store the skeleton at save time.
-    # (See _persist which calls pack_state_to_safetensors and stores it.)
-    pass
 
 
 def _persist(
