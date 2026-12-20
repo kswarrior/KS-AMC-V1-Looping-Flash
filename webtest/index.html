@@ -171,6 +171,53 @@
       flex-shrink: 0;
     }
 
+    .agent-options {
+      max-width: 900px;
+      margin: 0 auto 10px;
+      color: var(--fg-muted);
+      font-size: 12px;
+    }
+
+    .agent-options summary {
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .agent-options-grid {
+      display: grid;
+      gap: 8px;
+      margin-top: 8px;
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .agent-options label {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--fg-muted);
+    }
+
+    .agent-options select,
+    .agent-options input,
+    .agent-options textarea {
+      width: 100%;
+      background: var(--input-bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+
+    .agent-options textarea {
+      min-height: 64px;
+      resize: vertical;
+    }
+
+    .agent-options .full-width {
+      grid-column: 1 / -1;
+    }
+
     .input-wrapper {
       max-width: 900px;
       margin: 0 auto;
@@ -312,6 +359,30 @@
   <main id="chat" role="log" aria-live="polite"></main>
 
   <footer>
+    <details class="agent-options" id="agent-options" hidden>
+      <summary>Agent options (Qwen checkpoints)</summary>
+      <div class="agent-options-grid">
+        <div>
+          <label for="response-format">Response format</label>
+          <select id="response-format">
+            <option value="text">Text</option>
+            <option value="json">Validated JSON</option>
+          </select>
+        </div>
+        <div>
+          <label for="max-tokens">Max new tokens</label>
+          <input id="max-tokens" type="number" min="1" max="512" value="96" />
+        </div>
+        <div class="full-width">
+          <label for="json-schema">JSON Schema (required for JSON mode)</label>
+          <textarea id="json-schema" spellcheck="false" placeholder='{"type":"object","properties":{},"required":[]}'></textarea>
+        </div>
+        <div class="full-width">
+          <label for="tools">Tool definitions JSON list (optional)</label>
+          <textarea id="tools" spellcheck="false" placeholder='[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]'></textarea>
+        </div>
+      </div>
+    </details>
     <div class="input-wrapper">
       <textarea
         id="input"
@@ -333,8 +404,14 @@
     const input = document.getElementById('input');
     const sendBtn = document.getElementById('send');
     const statusDot = document.getElementById('status-dot');
+    const agentOptions = document.getElementById('agent-options');
+    const responseFormat = document.getElementById('response-format');
+    const maxTokensInput = document.getElementById('max-tokens');
+    const jsonSchemaInput = document.getElementById('json-schema');
+    const toolsInput = document.getElementById('tools');
 
     let isGenerating = false;
+    let serverMode = '';
     const history = [];
 
     function setStatus(state, label) {
@@ -352,8 +429,14 @@
         const response = await fetch('/health', { cache: 'no-store' });
         if (!response.ok) throw new Error('Bad status');
         const data = await response.json();
-        if (data.status === 'ok') setStatus('green', 'Connected');
-        else setStatus('red', 'Disconnected');
+        if (data.status === 'ok') {
+          setStatus('green', 'Connected');
+          serverMode = data.mode || '';
+          agentOptions.hidden = serverMode !== 'qwen_chat';
+        } else {
+          setStatus('red', 'Disconnected');
+          agentOptions.hidden = true;
+        }
       } catch (_) {
         setStatus('red', 'Disconnected');
       }
