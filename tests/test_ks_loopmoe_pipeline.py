@@ -958,6 +958,16 @@ class TrainedServingExportTests(unittest.TestCase):
                 base_metadata=base_metadata,
                 base_conversion_report=base_conversion_report,
             )
+            with self.assertRaises(FileExistsError):
+                export_trained_serving_checkpoint(
+                    model,
+                    cfg,
+                    base_dir,
+                    training_summary,
+                    export_dir,
+                    base_metadata=base_metadata,
+                    base_conversion_report=base_conversion_report,
+                )
             self.assertTrue(report["integrity_verification"]["passed"])
             self.assertEqual(report["parameter_count"], expected_parameter_count)
             self.assertFalse(

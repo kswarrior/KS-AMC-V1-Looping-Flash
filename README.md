@@ -85,6 +85,9 @@ KS-AMC-V1-Looping-Flash/
 │   └── evaluate_optimizations.py # Isolated CPU optimization/memory benchmarks
 ├── tests/
 │   └── test_ks_loopmoe_pipeline.py # unittest suite for the CPU pipeline
+├── webtest/
+│   ├── server.py                  # Chat / JSON / tools WebUI and API server
+│   └── index.html                 # WebUI client
 ├── configs/
 │   ├── small.yaml                # Default config
 │   ├── tiny_tinystories.yaml     # Tiny TinyStories chat model config
