@@ -458,6 +458,7 @@ def generate_structured_json(
         "data": value if not errors else None,
         "parsed_value": value,
         "errors": errors,
+        "response": result["response"],
         "raw_text": result["response"],
         "prompt_tokens": result["prompt_tokens"],
         "tokens_generated": result["tokens_generated"],
