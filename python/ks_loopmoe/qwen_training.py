@@ -290,7 +290,7 @@ def export_trained_serving_checkpoint(
                 "sha256": (base_conversion_report.get("checkpoint") or {}).get(
                     "sha256"
                 ),
-                "step": int(base_metadata.get("step", 0)),
+                "step": int(base_metadata.get("step") or 0),
             },
             "training_method": "LoRA adapters and MoE routers trained, then LoRA merged",
         }
@@ -303,9 +303,9 @@ def export_trained_serving_checkpoint(
         "format": "ks_amc_v1_loopmoe",
         "identity": identity,
         "model_config": config.to_dict(),
-        "step": int(training_summary.get("final_step", 0)),
+        "step": int(training_summary.get("final_step") or 0),
         "metrics": {
-            "training_steps": int(training_summary.get("final_step", 0)),
+            "training_steps": int(training_summary.get("final_step") or 0),
             "train_loss_last": training_summary.get("train_loss_last"),
             "val_loss_before": (training_summary.get("evaluation") or {}).get(
                 "before", {}
