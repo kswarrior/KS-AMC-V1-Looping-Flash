@@ -155,7 +155,7 @@ class KSAMCEngine:
         )
         self.lock = threading.Lock()
         vocab_size = (
-            self.chat_tokenizer.get_vocab_size()
+            len(self.chat_tokenizer)
             if self.chat_tokenizer is not None
             else self.tokenizer.get_vocab_size()
         )
