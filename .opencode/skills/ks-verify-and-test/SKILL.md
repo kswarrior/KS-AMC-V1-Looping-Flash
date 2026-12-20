@@ -25,6 +25,18 @@ change works, or when asked to run the project's tests/verification.
    During iteration you may use `--skip-integrity`, `--skip-tokenizer`, or
    `--skip-model`; state clearly which checks were skipped.
 
+   Gemma-4-derived checkpoints are auto-detected and verified through the
+   memory-bounded offloaded engine (not resident load). Add `--overlay-dir` to
+   verify a trained serving overlay and report its provenance/hashes:
+
+   ```bash
+   python scripts/verify_checkpoint.py \
+     --checkpoint checkpoints/ks_amc_flash_gemma4_maq \
+     --overlay-dir checkpoints/ks_amc_flash_gemma4_maq_agent_serving \
+     --generate --max-new-tokens 4 --threads 4 \
+     --json-out checkpoints/ks_amc_flash_gemma4_maq/verify_report.json
+   ```
+
 2. Fast provenance/identity inspection without loading weights: use `ks-amc`
    MCP `audit_checkpoints` and `inspect_checkpoint`.
 3. Run unit tests:

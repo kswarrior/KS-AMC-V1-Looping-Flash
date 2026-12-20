@@ -22,6 +22,15 @@ python scripts/convert_qwen_coder.py \
   --source Qwen/Qwen2.5-Coder-0.5B-Instruct \
   --output-dir checkpoints/ks_amc_flash_qwen_coder \
   --config-out configs/qwen2.5_coder_0.5b_loopmoe.yaml --threads 4
+
+# Gemma-4-derived WaylonJBrown/Maq-1.0-4B-SWE text backbone (streaming writer)
+python scripts/convert_gemma4_maq.py \
+  --source models/maq_1_0_4b_swe \
+  --output-dir checkpoints/ks_amc_flash_gemma4_maq \
+  --config-out configs/gemma4_maq_1_0_4b_swe_loopmoe.yaml --threads 4
+
+# Optional truncated architecture/reference parity check before full conversion
+python scripts/validate_gemma4_reference.py --source models/maq_1_0_4b_swe --threads 4
 ```
 
 Check `--help` on each script for current flags (block counts, iterations,

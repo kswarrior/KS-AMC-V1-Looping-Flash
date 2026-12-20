@@ -52,7 +52,28 @@ inference, or launching/debugging the `webtest` WebUI server.
 
    `/api/chat` accepts optional `response_format: "json"` with `json_schema`,
    and optional `tools`; responses report `json_valid`/`json_errors` or
-   `tool_calls`/`tool_parse_valid`/`tool_errors` truthfully.
+   `tool_calls`/`tool_parse_valid`/`tool_errors` truthfully. The `/api/chat/stream`
+   SSE endpoint and WebUI agent options work for both Qwen-derived and
+   Gemma-4-derived chat checkpoints.
+
+   For a Gemma-4-derived KS AMC checkpoint (for example
+   `checkpoints/ks_amc_flash_gemma4_maq`), `auto` and `gemma4` modes use the
+   memory-bounded `OffloadedGemma4Engine` instead of materialising the ~19.3 GB
+   checkpoint in RAM. Pass an optional trained serving overlay directory:
+
+   ```bash
+   python webtest/server.py --host 0.0.0.0 --port 8083 \
+     --checkpoint checkpoints/ks_amc_flash_gemma4_maq \
+     --overlay-dir checkpoints/ks_amc_flash_gemma4_maq_agent_serving \
+     --mode gemma4 --threads 4
+   ```
+
+   The server loads the official Gemma tokenizer/chat template, preserves
+   native `<|tool_call>...<tool_call|>` syntax while decoding, and reports
+   `converted_from`, `training`, `overlay`, `lora_rank`, and
+   `trainable_parameters` in `/health`. The first forward materialises the
+   ~7 GB recurrent-block cache from disk; allow minutes on CPU. Do not use
+   resident loading or `--int8` for these checkpoints.
 
 4. CPU guidance: keep 4 threads; dynamic INT8 lowers RSS but may change greedy
    continuations compared with float32. Report measured values only.

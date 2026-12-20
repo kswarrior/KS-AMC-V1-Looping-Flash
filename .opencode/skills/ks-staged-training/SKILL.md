@@ -59,7 +59,29 @@ converted checkpoints (`scripts/train_codeparrot_staged.py`).
    data was present. After training, verify greeting/chat behavior, not just
    code/JSON/tool outputs.
 
-5. Recovery: training writes `model_step_XXXXXXXX.safetensors`,
+5. Gemma-4-derived checkpoint training (`scripts/train_gemma4_agent.py`):
+   pretrained weights stay frozen/streamed; only routers, recurrent loop gates
+   and optional routed-expert LoRA deltas train on the real code/text corpus.
+   State + optimizer + RNG + cursor are saved atomically for resume, and a
+   small serving overlay can be exported without rewriting the base checkpoint:
+
+   ```bash
+   python scripts/train_gemma4_agent.py \
+     --checkpoint checkpoints/ks_amc_flash_gemma4_maq \
+     --output-dir checkpoints/ks_amc_flash_gemma4_maq_agent_train \
+     --export-dir checkpoints/ks_amc_flash_gemma4_maq_agent_serving \
+     --data-dir data --max-steps 2 --sequence-length 16 --batch-size 1 \
+     --lora-rank 8 --threads 4 --val-windows 2 --eval-every 1 --save-every 1 \
+     --max-corpus-mb 2 --seed 42
+   ```
+
+   On CPU, allow several minutes for the first forward that populates the
+   ~7 GB recurrent-block cache; do not attach a short command timeout. Resume
+   uses the saved state by default (`--no-resume` disables it). Training
+   exposes `--export-dir` and `--export-only`; `--no-cache-recurrent` streams
+   even recurrent blocks if RAM is tighter.
+
+6. Recovery: training writes `model_step_XXXXXXXX.safetensors`,
    `optimizer_step_XXXXXXXX.safetensors`, `training_state_step_XXXXXXXX.json`,
    and atomic `latest.json`. On restart `auto_resume` uses `latest.json` when
    valid, otherwise falls back to the newest valid checkpoint. Inspect
