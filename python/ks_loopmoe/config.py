@@ -80,8 +80,31 @@ class KSAMCV1Config:
     
     # Precision
     compute_dtype: str = "bfloat16"  # "float32", "bfloat16", "float16"
-    
+
+    # Gemma-4 family specification (optional).  When present, the checkpoint
+    # uses the Gemma-4-compatible LoopMoE architecture (per-layer head dims,
+    # dual RoPE regimes, sliding windows, KV sharing, per-layer embeddings,
+    # logit softcapping).  ``None`` keeps the original KS AMC V1 behavior.
+    # The dict is validated by ``ks_loopmoe.gemma4.Gemma4Spec`` at model build
+    # time.  See docs/gemma4_maq_architecture.md for the source semantics.
+    gemma4: Optional[dict] = None
+
     def __post_init__(self):
+        if self.gemma4 is not None:
+            # Gemma-4 configs carry per-layer head dims and KV sharing, so the
+            # uniform-dimension assertions below do not apply.  Structure is
+            # validated by Gemma4Spec when the model is constructed.
+            assert self.num_recurrent_iterations >= 1
+            assert self.top_k >= 1
+            assert self.num_shared_experts >= 0
+            self.num_unique_blocks = self.num_prefix_blocks + self.num_recurrent_blocks + self.num_suffix_blocks
+            self.effective_depth = (
+                self.num_prefix_blocks
+                + self.num_recurrent_blocks * self.num_recurrent_iterations
+                + self.num_suffix_blocks
+            )
+            return
+
         # Validate
         assert self.hidden_size % self.num_attention_heads == 0
         assert self.num_kv_heads <= self.num_attention_heads
