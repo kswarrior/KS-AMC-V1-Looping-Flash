@@ -227,6 +227,7 @@ def main() -> int:
     torch.manual_seed(args.seed)
 
     started = time.time()
+    started_utc = datetime.now(timezone.utc)
     base_checkpoint = Path(args.checkpoint)
     output_dir = Path(args.output_dir)
     export_dir = Path(args.export_dir)
@@ -407,7 +408,7 @@ def main() -> int:
     updates = summarize_parameter_updates(trainable_before, model)
 
     training_summary: Dict[str, Any] = {
-        "run_started_utc": datetime.now(timezone.utc).isoformat(),
+        "run_started_utc": started_utc.isoformat(),
         "run_finished_utc": datetime.now(timezone.utc).isoformat(),
         "base_checkpoint": str(base_checkpoint),
         "base_checkpoint_sha256": (
