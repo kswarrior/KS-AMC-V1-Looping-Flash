@@ -166,8 +166,43 @@ def load_reference_model(source_dir: Path, num_layers: int, num_kv_shared: int, 
 
     # Re-tie the LM head to the (loaded) token embedding.
     ref_model.lm_head.weight = ref_model.model.language_model.embed_tokens.weight
+    restore_reference_buffers(ref_model, text_config)
     ref_model.eval()
     return ref_model, loaded, first_shared
+
+
+def restore_reference_buffers(ref_model, text_config: dict) -> None:
+    """Restore non-persistent buffers left uninitialised by meta materialisation.
+
+    ``to_empty`` allocates every buffer uninitialised, including non-persistent
+    ones that are derived from the config at __init__ time (embedding runtime
+    scales and the per-layer-type RoPE inv_freq tables).  They are recomputed
+    here with the official transformers rope machinery.
+    """
+    from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+
+    lm = ref_model.model.language_model
+    hidden = int(text_config["hidden_size"])
+    ple_dim = int(text_config["hidden_size_per_layer_input"])
+    lm.embed_tokens.embed_scale = torch.tensor(float(hidden) ** 0.5)
+    lm.embed_tokens_per_layer.embed_scale = torch.tensor(float(ple_dim) ** 0.5)
+
+    rotary = lm.rotary_emb
+    tc = ref_model.config.get_text_config()
+    for layer_type in sorted(set(text_config["layer_types"])):
+        rope_params = text_config["rope_parameters"][layer_type]
+        rope_type = str(rope_params.get("rope_type", "default"))
+        rope_config = tc.per_layer_config[layer_type]
+        if rope_type == "default":
+            inv_freq, _ = rotary.compute_default_rope_parameters(
+                rope_config, torch.device("cpu"), layer_type=layer_type
+            )
+        else:
+            inv_freq, _ = ROPE_INIT_FUNCTIONS[rope_type](
+                rope_config, torch.device("cpu"), layer_type=layer_type
+            )
+        setattr(rotary, f"{layer_type}_inv_freq", inv_freq)
+        setattr(rotary, f"{layer_type}_original_inv_freq", inv_freq.clone())
 
 
 def main() -> int:
