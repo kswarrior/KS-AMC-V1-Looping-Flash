@@ -195,11 +195,11 @@ def restore_reference_buffers(ref_model, text_config: dict) -> None:
         rope_config = tc.per_layer_config[layer_type]
         if rope_type == "default":
             inv_freq, _ = rotary.compute_default_rope_parameters(
-                rope_config, torch.device("cpu"), layer_type=layer_type
+                rope_config, layer_type=layer_type
             )
         else:
             inv_freq, _ = ROPE_INIT_FUNCTIONS[rope_type](
-                rope_config, torch.device("cpu"), layer_type=layer_type
+                rope_config, device=torch.device("cpu"), layer_type=layer_type
             )
         setattr(rotary, f"{layer_type}_inv_freq", inv_freq)
         setattr(rotary, f"{layer_type}_original_inv_freq", inv_freq.clone())
