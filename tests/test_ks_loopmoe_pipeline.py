@@ -620,5 +620,358 @@ class GenerationTests(unittest.TestCase):
             self.assertIn("config_sidecar_matches_metadata", names)
 
 
+class MaskedTrainingTests(unittest.TestCase):
+    def test_selected_logits_masked_loss_and_router_aux_gradients(self):
+        torch.manual_seed(17)
+        cfg = tiny_config()
+        model = create_model(cfg)
+        disable_router_jitter(model)
+        model.train()
+        input_ids = torch.randint(0, cfg.vocab_size, (2, 8))
+        targets = torch.randint(0, cfg.vocab_size, (2, 8))
+        label_mask = torch.zeros(2, 8, dtype=torch.bool)
+        label_mask[:, 3:] = True
+        positions, labels, token_count = supervised_positions_and_labels(
+            targets, label_mask
+        )
+        self.assertEqual(token_count, int(label_mask.sum().item()))
+        self.assertEqual(labels.shape, (token_count,))
+
+        dense = model(input_ids, return_aux_loss=False).logits
+        selected = model(
+            input_ids,
+            return_aux_loss=True,
+            logits_positions=positions,
+        ).logits
+        dense_bool = model(
+            input_ids,
+            return_aux_loss=False,
+            logits_positions=label_mask,
+        ).logits
+        self.assertTrue(torch.equal(selected, dense.reshape(-1, cfg.vocab_size)[positions]))
+        self.assertTrue(torch.equal(selected, dense_bool))
+
+        expected_loss = F.cross_entropy(
+            dense.view(-1, cfg.vocab_size),
+            targets.masked_fill(~label_mask, -100).view(-1),
+            ignore_index=-100,
+        )
+        legacy_loss, legacy_count = masked_lm_loss(dense, targets, label_mask)
+        self.assertEqual(legacy_count, token_count)
+        self.assertTrue(torch.allclose(expected_loss, legacy_loss))
+        self.assertTrue(torch.allclose(expected_loss, F.cross_entropy(selected, labels)))
+
+        def run_aux_grads(checkpointing: bool):
+            model.gradient_checkpointing = checkpointing
+            model.reinitialize_non_persistent_buffers()
+            model.zero_grad(set_to_none=True)
+            outputs = model(input_ids, return_aux_loss=True)
+            self.assertTrue(outputs.aux_loss.requires_grad)
+            loss = outputs.aux_loss
+            loss.backward()
+            grads = {
+                name: param.grad.detach().clone()
+                for name, param in model.named_parameters()
+                if param.grad is not None
+            }
+            return float(loss.detach().item()), grads
+
+        loss_off, grads_off = run_aux_grads(False)
+        loss_on, grads_on = run_aux_grads(True)
+        self.assertTrue(torch.allclose(loss_off, loss_on))
+        self.assertEqual(set(grads_off), set(grads_on))
+        for name in grads_off:
+            self.assertTrue(torch.equal(grads_off[name], grads_on[name]), name)
+        router_grads = [
+            name for name in grads_off if ".moe.router.router." in name
+        ]
+        self.assertTrue(router_grads)
+        self.assertTrue(any(torch.count_nonzero(grads_off[n]) > 0 for n in router_grads))
+
+        model.eval()
+        model.reset_router_counters()
+        with torch.inference_mode():
+            eval_outputs = model(input_ids, return_aux_loss=True)
+        self.assertEqual(float(eval_outputs.aux_loss.detach()), 0.0)
+
+    def test_masked_train_step_updates_only_trainable_components(self):
+        torch.manual_seed(19)
+        cfg = tiny_config()
+        model = create_model(cfg)
+        disable_router_jitter(model)
+        inject_lora(model, rank=4, alpha=8.0)
+        configure_trainable_parameters(model, "new")
+        input_ids = torch.randint(0, cfg.vocab_size, (1, 8))
+        targets = torch.randint(0, cfg.vocab_size, (1, 8))
+        label_mask = torch.zeros(1, 8, dtype=torch.bool)
+        label_mask[:, 5:] = True
+        train_cfg = TrainingConfig(
+            learning_rate=1e-3,
+            warmup_steps=1,
+            max_steps=1,
+            batch_size=1,
+            sequence_length=8,
+            gradient_accumulation_steps=1,
+            mixed_precision="fp32",
+            optimizer="adamw",
+            stage="new",
+            num_threads=1,
+        )
+        optimizer = create_optimizer(model, train_cfg)
+        base_name = "prefix_blocks.0.attention.q_proj.base.weight"
+        base_before = model.get_parameter(base_name).detach().clone()
+        model.train()
+        metrics = train_step(
+            model,
+            (input_ids, targets, label_mask),
+            optimizer,
+            None,
+            train_cfg,
+            0,
+            torch.device("cpu"),
+        )
+        self.assertEqual(metrics["supervised_tokens"], 3)
+        self.assertTrue(torch.equal(model.get_parameter(base_name).detach(), base_before))
+        for name, param in model.named_parameters():
+            if param.requires_grad:
+                self.assertIsNotNone(param.grad)
+
+
+class AgentParsingTests(unittest.TestCase):
+    def test_chat_system_prompt_and_tool_call_roundtrip(self):
+        messages = normalize_messages([{"role": "user", "content": "hi"}])
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[0]["content"], DEFAULT_SYSTEM_PROMPT)
+        call_text = format_tool_call("get_weather", {"city": "Paris"})
+        parsed = parse_tool_calls(call_text)
+        self.assertTrue(parsed["valid"])
+        self.assertTrue(parsed["used_tool_call_tags"])
+        self.assertFalse(parsed["raw_json_fallback"])
+        self.assertEqual(parsed["tool_calls"][0]["function"]["name"], "get_weather")
+
+        raw = parse_tool_calls('{"name": "get_weather", "arguments": {"city": "Paris"}}')
+        self.assertTrue(raw["valid"])
+        self.assertFalse(raw["used_tool_call_tags"])
+        self.assertTrue(raw["raw_json_fallback"])
+
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}},
+                        "required": ["city"],
+                    },
+                },
+            }
+        ]
+        invalid = parse_tool_calls('{"name": "unknown", "arguments": {}}', tools=tools)
+        self.assertFalse(invalid["valid"])
+        self.assertTrue(invalid["errors"])
+
+    def test_json_schema_validation_and_extraction(self):
+        schema = {
+            "type": "object",
+            "properties": {"age": {"type": "integer"}},
+            "required": ["age"],
+        }
+        self.assertEqual(validate_json_schema({"age": 3}, schema), [])
+        self.assertTrue(validate_json_schema({"age": True}, schema))
+        self.assertTrue(validate_json_schema({}, schema))
+        value, errors = extract_json_value('```json\n{"age": 3}\n```')
+        self.assertEqual(errors, [])
+        self.assertEqual(value, {"age": 3})
+
+    def test_packed_dataset_mask_alignment_and_split(self):
+        tokens = list(range(20))
+        mask = [0] * 7 + [1] * 13
+        train, val, train_indices, val_indices = select_split(
+            [{"id": i} for i in range(10)], val_fraction=0.3, seed=5
+        )
+        self.assertEqual(len(train) + len(val), 10)
+        self.assertEqual(len(train), 7)
+        self.assertEqual(len(val), 3)
+        self.assertEqual(
+            (train_indices, val_indices),
+            ([i for i in range(10) if i not in set(val_indices)], val_indices),
+        )
+
+        packed_tokens, packed_mask = pack_examples_with_mask(
+            [{"token_ids": [1, 2, 3, 4], "prompt_tokens": 2}]
+        )
+        self.assertEqual(packed_tokens, [1, 2, 3, 4, 151643])
+        self.assertEqual(packed_mask, [0, 0, 1, 1, 0])
+
+        dataset = AssistantPackedDataset(
+            packed_tokens,
+            packed_mask,
+            4,
+            min_supervised_tokens=2,
+        )
+        self.assertEqual(len(dataset), 1)
+        inputs, labels, labels_mask = dataset[0]
+        self.assertTrue(torch.equal(inputs, torch.tensor([1, 2, 3, 4])))
+        self.assertTrue(torch.equal(labels, torch.tensor([2, 3, 4, 151643])))
+        self.assertTrue(torch.equal(labels_mask, torch.tensor([False, True, True, False])))
+
+        filtered = AssistantPackedDataset(
+            packed_tokens,
+            packed_mask,
+            4,
+            min_supervised_tokens=4,
+        )
+        self.assertEqual(len(filtered), 0)
+
+
+@unittest.skipUnless(
+    QWEN_CHECKPOINT.exists(),
+    "Converted Qwen checkpoint not present",
+)
+class QwenAgentDataTests(unittest.TestCase):
+    def test_real_collectors_report_hashes_and_exact_chat_prefixes(self):
+        from ks_loopmoe.chat import load_chat_tokenizer
+
+        tokenizer = load_chat_tokenizer(str(QWEN_TOKENIZER))
+        data = build_qwen_agent_data(
+            tokenizer,
+            datasets_dir=ROOT / "models" / "datasets",
+            max_code=20,
+            max_tools=30,
+            max_json=20,
+            min_tokens=12,
+            max_tokens=128,
+            max_code_tokens=160,
+            max_tool_tokens=768,
+            max_json_tokens=384,
+            seed=42,
+            val_fraction=0.1,
+        )
+        report = data["report"]
+        for source in ("codealpaca", "hermes_tools", "hermes_json"):
+            self.assertEqual(len(report["datasets"][source]["sha256"]), 64)
+            self.assertGreaterEqual(report["datasets"][source]["rows_total"], 0)
+            self.assertLessEqual(
+                report["datasets"][source]["kept"],
+                report["datasets"][source]["examined"],
+            )
+        split = report["split"]
+        self.assertEqual(
+            split["train_prefix_exact"]["exact"], split["train_prefix_exact"]["total"]
+        )
+        self.assertEqual(
+            split["val_prefix_exact"]["exact"], split["val_prefix_exact"]["total"]
+        )
+        self.assertEqual(
+            split["train_examples"] + split["val_examples"],
+            report["examples_total_after_filter"],
+        )
+        for example in data["train_examples"] + data["val_examples"]:
+            self.assertTrue(example["prompt_prefix_exact"])
+            self.assertGreaterEqual(len(example["token_ids"]), example["prompt_tokens"])
+
+
+class TrainedServingExportTests(unittest.TestCase):
+    def test_lora_merge_export_integrity_and_metadata(self):
+        torch.manual_seed(23)
+        cfg = tiny_config()
+        model = create_model(cfg)
+        disable_router_jitter(model)
+        expected_parameter_count = model.num_parameters()
+        inject_lora(model, rank=2, alpha=4.0)
+        configure_trainable_parameters(model, "new")
+        snapshot = snapshot_trainable_parameters(model)
+        input_ids = torch.randint(0, cfg.vocab_size, (1, 8))
+        targets = torch.randint(0, cfg.vocab_size, (1, 8))
+        label_mask = torch.zeros(1, 8, dtype=torch.bool)
+        label_mask[:, 4:] = True
+        train_cfg = TrainingConfig(
+            learning_rate=1e-3,
+            warmup_steps=1,
+            max_steps=1,
+            batch_size=1,
+            sequence_length=8,
+            gradient_accumulation_steps=1,
+            mixed_precision="fp32",
+            optimizer="adamw",
+            stage="new",
+            num_threads=1,
+        )
+        optimizer = create_optimizer(model, train_cfg)
+        model.train()
+        train_step(
+            model,
+            (input_ids, targets, label_mask),
+            optimizer,
+            None,
+            train_cfg,
+            0,
+            torch.device("cpu"),
+        )
+        updates = summarize_parameter_updates(snapshot, model)
+        self.assertGreater(updates["changed_elements"], 0)
+        self.assertEqual(updates["missing_or_reshaped"], [])
+
+        training_summary = {
+            "final_step": 1,
+            "train_loss_last": 1.25,
+            "evaluation": {
+                "before": {"val_loss": 2.0},
+                "after": {"val_loss": 1.5},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp) / "base"
+            export_dir = Path(tmp) / "export"
+            base_dir.mkdir()
+            (base_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+            (base_dir / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+            base_metadata = {
+                "step": 0,
+                "conversion": {
+                    "source_repo": "tests/synthetic-source",
+                    "source_weights_sha256": "a" * 64,
+                },
+            }
+            base_conversion_report = {
+                "checkpoint": {"sha256": "b" * 64},
+                "source": {"repo": "tests/synthetic-source", "weights_sha256": "a" * 64},
+            }
+            report = export_trained_serving_checkpoint(
+                model,
+                cfg,
+                base_dir,
+                training_summary,
+                export_dir,
+                base_metadata=base_metadata,
+                base_conversion_report=base_conversion_report,
+            )
+            self.assertTrue(report["integrity_verification"]["passed"])
+            self.assertEqual(report["parameter_count"], cfg.num_parameters_estimate)
+            self.assertFalse(
+                any("lora_A" in name or "lora_B" in name for name, _ in model.named_parameters())
+            )
+            self.assertTrue((export_dir / "tokenizer.json").exists())
+            self.assertTrue((export_dir / "identity.json").exists())
+            self.assertTrue((export_dir / "training_report.json").exists())
+
+            loaded, loaded_config, loaded_metadata = load_checkpoint(
+                str(export_dir), device="cpu", verify_integrity=True
+            )
+            self.assertEqual(loaded_config.to_dict(), cfg.to_dict())
+            self.assertEqual(loaded_metadata["identity"]["ai_name"], "KS AMC Flash")
+            self.assertEqual(
+                loaded_metadata["conversion"]["source_repo"], "tests/synthetic-source"
+            )
+            self.assertEqual(loaded_metadata["step"], 1)
+            self.assertFalse(
+                any("lora_A" in name or "lora_B" in name for name, _ in loaded.named_parameters())
+            )
+            with torch.inference_mode():
+                output = loaded(input_ids, return_aux_loss=False)
+            self.assertEqual(tuple(output.logits.shape), (1, 8, cfg.vocab_size))
+
+
 if __name__ == "__main__":
     unittest.main()
