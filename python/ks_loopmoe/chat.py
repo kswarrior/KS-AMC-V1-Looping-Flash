@@ -630,6 +630,132 @@ def format_tool_call(name: str, arguments: Dict[str, Any]) -> str:
     return f"<tool_call>\n{payload}\n</tool_call>"
 
 
+def _parse_gemma_string(text: str, pos: int) -> Tuple[str, int]:
+    """Parse a Gemma quoted value (``<|"|>...<|"|>`` or JSON string)."""
+    if text.startswith('<|"|>', pos):
+        start = pos + len('<|"|>')
+        end = text.find('<|"|>', start)
+        if end < 0:
+            raise ValueError("unterminated Gemma string delimiter")
+        return text[start:end], end + len('<|"|>')
+    if pos < len(text) and text[pos] == '"':
+        try:
+            value, end = json.JSONDecoder().raw_decode(text, pos)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid string literal: {exc}") from exc
+        return str(value), end
+    raise ValueError(f"expected string at position {pos}")
+
+
+def _parse_gemma_value(text: str, pos: int) -> Tuple[Any, int]:
+    """Parse one Gemma 4 tool-call argument value."""
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if pos >= len(text):
+        raise ValueError("missing argument value")
+    if text.startswith('<|"|>', pos) or text[pos] == '"':
+        return _parse_gemma_string(text, pos)
+    if text[pos] == "{":
+        pos += 1
+        out: Dict[str, Any] = {}
+        while True:
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos >= len(text):
+                raise ValueError("unterminated object")
+            if text[pos] == "}":
+                return out, pos + 1
+            if text.startswith('<|"|>', pos) or text[pos] == '"':
+                key, pos = _parse_gemma_string(text, pos)
+            else:
+                start = pos
+                while pos < len(text) and text[pos] not in ":}":
+                    pos += 1
+                key = text[start:pos].strip()
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos >= len(text) or text[pos] != ":":
+                raise ValueError(f"expected ':' after object key {key!r}")
+            pos += 1
+            value, pos = _parse_gemma_value(text, pos)
+            out[str(key)] = value
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos < len(text) and text[pos] == ",":
+                pos += 1
+                continue
+            if pos < len(text) and text[pos] == "}":
+                return out, pos + 1
+            raise ValueError("expected ',' or '}' in object")
+    if text[pos] == "[":
+        pos += 1
+        items: List[Any] = []
+        while True:
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos >= len(text):
+                raise ValueError("unterminated array")
+            if text[pos] == "]":
+                return items, pos + 1
+            value, pos = _parse_gemma_value(text, pos)
+            items.append(value)
+            while pos < len(text) and text[pos].isspace():
+                pos += 1
+            if pos < len(text) and text[pos] == ",":
+                pos += 1
+                continue
+            if pos < len(text) and text[pos] == "]":
+                return items, pos + 1
+            raise ValueError("expected ',' or ']' in array")
+    for literal, value in (("true", True), ("false", False), ("null", None)):
+        if text.startswith(literal, pos):
+            end = pos + len(literal)
+            if end >= len(text) or text[end] in ",}] \t\r\n":
+                return value, end
+    match = re.match(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text[pos:])
+    if match:
+        raw = match.group(0)
+        end = pos + len(raw)
+        if end >= len(text) or text[end] in ",}] \t\r\n":
+            return (float(raw) if any(c in raw for c in ".eE") else int(raw)), end
+    # Bare (unquoted) scalar string: consume until structural delimiter.
+    start = pos
+    while pos < len(text) and text[pos] not in ",}]":
+        pos += 1
+    raw = text[start:pos].strip()
+    if not raw:
+        raise ValueError(f"empty argument value at position {start}")
+    return raw, pos
+
+
+def _parse_gemma_tool_call(block: str) -> Tuple[str, Dict[str, Any]]:
+    """Parse the body of ``<|tool_call>call:name{...}<tool_call|>``."""
+    body = block.strip()
+    if body.startswith("call:"):
+        body = body[len("call:"):]
+    else:
+        raise ValueError("missing 'call:' prefix in Gemma tool call")
+    match = re.match(r"([A-Za-z_][A-Za-z0-9_.\-]*)", body)
+    if not match:
+        raise ValueError("missing function name in Gemma tool call")
+    name = match.group(1)
+    pos = match.end()
+    while pos < len(body) and body[pos].isspace():
+        pos += 1
+    if pos >= len(body):
+        return name, {}
+    if body[pos] != "{":
+        raise ValueError("expected '{' after Gemma tool-call function name")
+    arguments, pos = _parse_gemma_value(body, pos)
+    while pos < len(body) and body[pos].isspace():
+        pos += 1
+    if pos != len(body):
+        raise ValueError("unexpected trailing content in Gemma tool call")
+    if not isinstance(arguments, dict):
+        raise ValueError("Gemma tool-call arguments must be an object")
+    return name, arguments
+
+
 def parse_tool_calls(
     text: str,
     tools: Optional[Sequence[Dict[str, Any]]] = None,
@@ -643,9 +769,60 @@ def parse_tool_calls(
             if isinstance(name, str):
                 function_schemas[name] = spec
 
+    # Gemma 4 native tool calls: <|tool_call>call:name{args}<tool_call|>.
+    text = text or ""
+    gemma_blocks = GEMMA4_TOOL_CALL_RE.findall(text)
+    if not gemma_blocks and "<|tool_call>" in text and "<tool_call>" not in text:
+        marker = text.find("<|tool_call>")
+        tail = text[marker + len("<|tool_call>"):].strip()
+        if tail.endswith("<tool_call|>"):
+            tail = tail[: -len("<tool_call|>")].strip()
+        if tail:
+            gemma_blocks = [tail]
+    if gemma_blocks:
+        gemma_calls: List[Dict[str, Any]] = []
+        gemma_errors: List[str] = []
+        for index, block in enumerate(gemma_blocks):
+            try:
+                name, arguments = _parse_gemma_tool_call(block)
+            except ValueError as exc:
+                gemma_errors.append(f"tool call {index}: {exc}")
+                continue
+            if function_schemas and name not in function_schemas:
+                gemma_errors.append(
+                    f"tool call {index}: unknown function {name!r}"
+                )
+                continue
+            if tools and name in function_schemas:
+                spec = function_schemas[name]
+                params = spec.get("parameters") or spec.get("input_schema") or {}
+                if isinstance(params, dict):
+                    gemma_errors.extend(
+                        f"tool call {index} ({name}): {err}"
+                        for err in validate_json_schema(arguments, params)
+                    )
+            gemma_calls.append(
+                {
+                    "id": f"call_{index + 1}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments},
+                }
+            )
+        if not gemma_calls and not gemma_errors:
+            gemma_errors.append("No Gemma tool call found")
+        return {
+            "valid": bool(gemma_calls) and not gemma_errors,
+            "tool_calls": gemma_calls,
+            "errors": gemma_errors,
+            "raw_blocks": list(gemma_blocks),
+            "used_tool_call_tags": True,
+            "raw_json_fallback": False,
+            "tool_call_format": "gemma4_native",
+        }
+
     calls: List[Dict[str, Any]] = []
     errors: List[str] = []
-    blocks = TOOL_CALL_RE.findall(text or "")
+    blocks = TOOL_CALL_RE.findall(text)
     used_tags = bool(blocks)
     raw_json_fallback = False
     if not blocks:
