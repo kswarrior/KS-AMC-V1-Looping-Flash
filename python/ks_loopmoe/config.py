@@ -87,7 +87,7 @@ class KSAMCV1Config:
         assert self.num_kv_heads <= self.num_attention_heads
         assert self.num_attention_heads % self.num_kv_heads == 0
         assert self.head_dim == self.hidden_size // self.num_attention_heads
-        assert self.mlp_hidden_size == int(self.hidden_size * self.mlp_ratio)
+        assert abs(self.mlp_hidden_size - self.hidden_size * self.mlp_ratio) < 1e-6
         assert self.num_recurrent_iterations >= 1
         assert self.top_k <= self.num_routed_experts
         assert self.top_k >= 1
