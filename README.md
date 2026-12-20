@@ -350,9 +350,12 @@ python -m unittest discover -s tests -v
 The suite covers synthetic GPT-2→LoopMoE conversion mapping, safetensors
 round-trip/tied-alias/integrity corruption detection, nested optimizer state
 packing, exact gradient checkpointing, LoRA identity/frozen-base updates,
-dynamic INT8, GaLore state reduction, staged checkpoint fallback/recovery,
-(generated) code continuation using the converted checkpoint when present, and
-skills/MCP configuration plus identity/provenance audit checks.
+masked assistant-token loss and selected-logit equivalence, differentiable
+router auxiliary gradients, real Qwen-derived data provenance and exact chat
+prefixes, JSON/tool-call parsing, LoRA merge/export, dynamic INT8, GaLore state
+reduction, staged checkpoint fallback/recovery, generated code continuation
+using the converted checkpoint when present, and skills/MCP configuration plus
+identity/provenance audit checks.
 
 The converter writes `model.safetensors`, `checkpoint_meta.json`,
 `integrity.json`, `tokenizer.json`, `tokenizer_config.json`, byte-identical
@@ -364,6 +367,104 @@ reproduces the original CodeParrot logits to a max absolute difference of
 The default WebUI remains compatible with the tiny TinyStories chat
 checkpoint; the converted code model can be served on another port with
 `--checkpoint checkpoints/ks_amc_flash_codeparrot`.
+
+## Qwen2.5-Coder Conversion and Agent Training (KS AMC Flash)
+
+The repository also converts `Qwen/Qwen2.5-Coder-0.5B-Instruct` into the same
+canonical **KS AMC V1 Looping Flash** / **KS AMC Flash** identity. The
+conversion is weight mapping only: it is not training of Qwen or any other
+vendor model, and the checkpoint retains `converted_from` /
+`conversion.source_repo` provenance.
+
+### Converted Architecture
+
+| Component | Value |
+|-----------|-------|
+| Source | `Qwen/Qwen2.5-Coder-0.5B-Instruct` |
+| Source layers | 24 |
+| Unique blocks | 24 (8 prefix / 8 recurrent / 8 suffix) |
+| Recurrent iterations | 2 |
+| Effective depth | 32 (8 + 2×8 + 8) |
+| Routed / shared experts | 2 routed + 1 shared, top-k = 1 |
+| Attention | 14 query heads, 2 KV heads, head dim 64; QKV biases preserved |
+| MLP | SwiGLU, hidden 4864 |
+| Normalization / positions | RMSNorm ε=1e-6; RoPE θ=1e6, `hf_rotate_half` |
+| Vocabulary / context | 151,936 config rows / 151,665 tokenizer tokens; 4096 |
+| Precision / device | float32, CPU |
+| Parameters | 1,121.649M (4278.8 MB `model.safetensors`) |
+| Measured peak RSS | 10,182.3 MB during conversion/validation (12 GB budget) |
+
+Each source SwiGLU MLP is reused by the block's shared and routed experts:
+`gate_up_proj=[up_proj; gate_proj]` and `down_proj×0.5`. At conversion time,
+the shared average plus the top-k weighted routed experts reconstruct the
+original MLP. Routers and residual scales are the newly introduced trainable
+components.
+
+Measured conversion checks from
+`checkpoints/ks_amc_flash_qwen_coder/conversion_report.json`:
+
+- all 290 source tensors mapped;
+- 362 target tensors exactly match the mapped source transforms
+  (`max_abs_diff=0.0`);
+- reference comparison with official Qwen2 at `num_recurrent_iterations=1`:
+  max abs diff `3.62396240234375e-05`, cosine similarity `1.00000000`,
+  top-1/top-5 agreement `1.0`;
+- saved checkpoint uses `num_recurrent_iterations=2`, so it intentionally does
+  not match a single-pass Qwen forward at every layer.
+
+### Real Agent Data and Masked Training
+
+`python/ks_loopmoe/qwen_data.py` filters and hashes real public examples from:
+
+- `sahil2801/CodeAlpaca-20k`
+- `NousResearch/hermes-function-calling-v1` function-calling single-turn
+- `NousResearch/hermes-function-calling-v1` JSON-mode single-turn
+
+The official Qwen tokenizer/chat template is reused unchanged. Assistant turns
+alone are supervised; prompts and document separators are masked out. Every
+collected example records whether its rendered generation prompt is an exact
+token prefix of the full example.
+
+The training script trains LoRA adapters and MoE routers with an
+assistant-token-only cross-entropy loss plus the differentiable MoE
+load-balancing auxiliary loss. It writes real recovery checkpoints, measured
+before/after validation and fixed JSON/tool/code behavior reports, parameter
+update summaries, and router utilization. It then merges LoRA into a new clean
+serving checkpoint; existing checkpoints are never overwritten unless
+`--overwrite-export` is explicitly supplied.
+
+```bash
+python scripts/train_qwen_agent_lora.py \
+  --checkpoint checkpoints/ks_amc_flash_qwen_coder \
+  --output-dir checkpoints/ks_amc_flash_qwen_coder_agent_train \
+  --export-dir checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+  --max-steps 120 --sequence-length 128 --batch-size 1 \
+  --learning-rate 2e-4 --lora-rank 8 --lora-alpha 16 \
+  --eval-steps 16 --save-every 30 --threads 4
+```
+
+### Qwen-Derived Chat, JSON, and Tool Inference
+
+```bash
+python scripts/infer_qwen_agent.py \
+  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+  --mode chat --prompt "Write a Python function add(a, b)." --threads 4
+
+python scripts/infer_qwen_agent.py \
+  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+  --mode json --prompt "Create a JSON object for Alice age 30." \
+  --schema '{"type":"object","properties":{"name":{"type":"string"},"age":{"type":"integer"}},"required":["name","age"]}' \
+  --threads 4
+
+python webtest/server.py --host 0.0.0.0 --port 8082 \
+  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+  --mode qwen --threads 4
+```
+
+The WebUI automatically detects Qwen-derived checkpoints in `--mode auto`. Its
+`/api/chat` endpoint accepts optional `response_format: "json"` with
+`json_schema`, and optional `tools`; responses include real validation and tool
+parse details rather than pretending every output is valid.
 
 ## Agent Skills, MCP Servers, and Identity Integrity
 
