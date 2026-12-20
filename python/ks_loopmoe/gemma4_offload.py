@@ -693,6 +693,15 @@ class OffloadedGemma4Engine:
     def _materialise_block(
         self, block: Gemma4BlockSpec, weights: Dict[str, Tensor]
     ) -> Gemma4Block:
+        # Materialised blocks may be cached and later reused for training
+        # after an inference-mode evaluation pass.  Construct their buffers
+        # as ordinary tensors so backward/checkpointing can touch them later.
+        with torch.inference_mode(False):
+            return self._materialise_block_impl(block, weights)
+
+    def _materialise_block_impl(
+        self, block: Gemma4BlockSpec, weights: Dict[str, Tensor]
+    ) -> Gemma4Block:
         prev_default = torch.get_default_dtype()
         try:
             torch.set_default_dtype(self.dtype)
