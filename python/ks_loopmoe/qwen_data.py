@@ -635,15 +635,22 @@ def build_qwen_agent_data(
     max_code: int = 800,
     max_tools: int = 240,
     max_json: int = 240,
+    max_general: int = 800,
     min_tokens: int = 12,
     max_tokens: int = 128,
     max_code_tokens: Optional[int] = None,
     max_tool_tokens: int = 768,
     max_json_tokens: int = 384,
+    max_general_tokens: int = 256,
     seed: int = 42,
     val_fraction: float = 0.1,
 ) -> Dict[str, Any]:
-    """Collect, filter, split, and pack real data into train/val streams."""
+    """Collect, filter, split, and pack real data into train/val streams.
+
+    ``max_general`` controls how many natural-language instruction examples are
+    included.  General conversational data is important: without it, fine-tuning
+    on code/tool/JSON alone causes the model to forget everyday chat behavior.
+    """
     root = Path(datasets_dir)
     code_path = path_for_dataset(root, CODEALPACA_PATH)
     tools_path = path_for_dataset(root, HERMES_TOOLS_PATH)
@@ -664,7 +671,31 @@ def build_qwen_agent_data(
         json_path, tokenizer, limit=max_json, seed=seed + 2,
         min_tokens=json_min_tokens, max_tokens=max_json_tokens,
     )
-    examples = code + tools + js
+
+    # General conversational data is optional but strongly recommended; degrade
+    # gracefully (and report it) if the file is absent or max_general == 0.
+    general: List[Dict[str, Any]] = []
+    try:
+        general_path = path_for_dataset(root, ALPACA_GENERAL_PATH)
+    except FileNotFoundError:
+        general_path = None
+    if general_path is not None and int(max_general) > 0:
+        general_min_tokens = min(max(4, min_tokens - 4), max_general_tokens)
+        general, general_stats = collect_alpaca_general(
+            general_path, tokenizer, limit=max_general, seed=seed + 3,
+            min_tokens=general_min_tokens, max_tokens=int(max_general_tokens),
+        )
+    else:
+        general_stats = {
+            "source": "tatsu-lab/alpaca",
+            "file": str(general_path) if general_path else ALPACA_GENERAL_PATH,
+            "rows_total": 0,
+            "examined": 0,
+            "kept": 0,
+            "note": "general data not collected (max_general=0 or file missing)",
+        }
+
+    examples = code + tools + js + general
     if not examples:
         raise RuntimeError("No real dataset examples passed filtering")
     train_examples, val_examples, train_indices, val_indices = select_split(
