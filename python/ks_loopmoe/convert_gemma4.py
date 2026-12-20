@@ -325,11 +325,15 @@ def build_conversion_plan(
                 raise RuntimeError(f"Missing source tensor: {key}")
         expert_kinds = [("shared_experts", j) for j in range(spec.num_shared_experts)]
         expert_kinds += [("routed_experts", j) for j in range(block.num_routed_experts)]
+        # The 0.5 down split reconstructs the source FFN exactly only when
+        # routed experts exist (shared 0.5 + top-k weighted routed 0.5).
+        # Shared-only blocks keep the full-scale FFN.
+        down_factor = "0.5" if block.num_routed_experts > 0 else "1.0"
         for kind, j in expert_kinds:
             base = f"{path}.moe.{kind}.{j}"
             identity[f"{base}.gate_proj.weight"] = gate_key
             identity[f"{base}.up_proj.weight"] = up_key
-            transform[f"{base}.down_proj.weight"] = (down_key, "0.5")
+            transform[f"{base}.down_proj.weight"] = (down_key, down_factor)
         if block.num_routed_experts > 0:
             generated[f"{path}.moe.router.router.weight"] = (
                 f"normal(0, {config.initializer_range}) seeded router for "
@@ -519,14 +523,14 @@ def stream_convert(
             counts["identity"] += 1
         elif name in plan["transform"]:
             src_key, factor = plan["transform"][name]
-            if factor != "0.5":
+            if factor not in ("0.5", "1.0"):
                 raise ValueError(f"Unsupported transform factor: {factor}")
             from safetensors import safe_open
 
             with safe_open(str(weights_path), framework="pt", device="cpu") as f:
                 tensor = f.get_tensor(src_key)
             # BF16 * 0.5 is exact (exponent decrement, no mantissa change).
-            tensor = (tensor * 0.5).to(dtype)
+            tensor = (tensor * float(factor)).to(dtype)
             writer.write_tensor(name, tensor)
             del tensor
             counts["transform"] += 1
