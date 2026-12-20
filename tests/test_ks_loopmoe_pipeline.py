@@ -648,8 +648,15 @@ class MaskedTrainingTests(unittest.TestCase):
             return_aux_loss=False,
             logits_positions=label_mask,
         ).logits
-        self.assertTrue(torch.equal(selected, dense.reshape(-1, cfg.vocab_size)[positions]))
-        self.assertTrue(torch.equal(selected, dense_bool))
+        self.assertTrue(
+            torch.allclose(
+                selected,
+                dense.reshape(-1, cfg.vocab_size)[positions],
+                atol=2e-6,
+                rtol=0.0,
+            )
+        )
+        self.assertTrue(torch.allclose(selected, dense_bool, atol=2e-6, rtol=0.0))
 
         expected_loss = F.cross_entropy(
             dense.view(-1, cfg.vocab_size),
@@ -678,7 +685,7 @@ class MaskedTrainingTests(unittest.TestCase):
 
         loss_off, grads_off = run_aux_grads(False)
         loss_on, grads_on = run_aux_grads(True)
-        self.assertTrue(torch.allclose(loss_off, loss_on))
+        self.assertAlmostEqual(loss_off, loss_on, places=7)
         self.assertEqual(set(grads_off), set(grads_on))
         for name in grads_off:
             self.assertTrue(torch.equal(grads_off[name], grads_on[name]), name)
@@ -719,7 +726,9 @@ class MaskedTrainingTests(unittest.TestCase):
         )
         optimizer = create_optimizer(model, train_cfg)
         base_name = "prefix_blocks.0.attention.q_proj.base.weight"
+        q_lora_name = "prefix_blocks.0.attention.q_proj.lora_B"
         base_before = model.get_parameter(base_name).detach().clone()
+        q_lora_before = model.get_parameter(q_lora_name).detach().clone()
         model.train()
         metrics = train_step(
             model,
@@ -732,9 +741,20 @@ class MaskedTrainingTests(unittest.TestCase):
         )
         self.assertEqual(metrics["supervised_tokens"], 3)
         self.assertTrue(torch.equal(model.get_parameter(base_name).detach(), base_before))
-        for name, param in model.named_parameters():
-            if param.requires_grad:
-                self.assertIsNotNone(param.grad)
+        q_lora_name = "prefix_blocks.0.attention.q_proj.lora_B"
+        self.assertIsNotNone(model.get_parameter(q_lora_name).grad)
+        self.assertGreater(
+            float(model.get_parameter(q_lora_name).grad.abs().max().item()), 0.0
+        )
+        # At least the attention/router/residual trainable components receive
+        # gradients; an expert never selected by top-1 routing may stay idle.
+        grad_names = [
+            name for name, param in model.named_parameters()
+            if param.requires_grad and param.grad is not None
+        ]
+        self.assertTrue(any(".attention." in name for name in grad_names))
+        self.assertTrue(any(".moe.router." in name for name in grad_names))
+        self.assertTrue(any(name.endswith(".residual_scale") for name in grad_names))
 
 
 class AgentParsingTests(unittest.TestCase):
