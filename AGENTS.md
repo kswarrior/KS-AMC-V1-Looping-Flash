@@ -93,6 +93,7 @@ python scripts/train_codeparrot_staged.py \
 
 # CPU inference / WebUI
 python scripts/infer_codeparrot.py --prompt "def hello_world():" --max-new-tokens 48 --threads 4
+python scripts/infer_qwen_agent.py --mode chat --prompt "Write a Python function add(a, b)." --threads 4
 python webtest/server.py --port 8081 --checkpoint checkpoints/ks_amc_flash_codeparrot \
   --tokenizer checkpoints/ks_amc_flash_codeparrot --threads 4
 ```
