@@ -353,10 +353,7 @@ def build_conversion_plan(
         k
         for k in source_keys
         if _source_layer_index(k) in shared_layers
-        and k.rsplit(".", 2)[-2:] == ["self_attn", "weight"]
-        and any(
-            k.endswith(f".self_attn.{name}") for name in ("k_proj", "v_proj", "k_norm")
-        )
+        and any(k.endswith(f".self_attn.{name}") for name in ("k_proj", "v_proj", "k_norm"))
     )
     kv_unused_set = set(kv_unused)
     mapped_source = set(identity.values()) | {k for k, _ in transform.values()}
