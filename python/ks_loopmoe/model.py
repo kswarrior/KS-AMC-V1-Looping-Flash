@@ -382,24 +382,40 @@ class TopKRouter(nn.Module):
         
         return router_logits, expert_weights, expert_indices
     
-    def compute_aux_loss(self) -> Tensor:
-        """Compute load balancing auxiliary loss."""
+    def compute_aux_loss(self, router_logits: Optional[Tensor] = None) -> Tensor:
+        """Compute the load-balancing auxiliary loss.
+
+        When ``router_logits`` is supplied (the normal forward path), the
+        Switch-style auxiliary objective ``E * sum(f_i * P_i)`` is used where
+        ``f_i`` is the fraction of tokens dispatched to expert ``i`` and
+        ``P_i`` is the mean softmax gate probability over all experts.  The
+        probability term is differentiable, so the router receives a genuine
+        gradient even when ``top_k=1`` (where a softmax over only the selected
+        logit would be identically 1 and provide no router gradient).  Without
+        logits the historical non-differentiable balance penalty is retained.
+        """
         if self.total_tokens.item() == 0:
             return torch.tensor(0.0, device=self.expert_counts.device)
-        
-        # Fraction of tokens routed to each expert
-        expert_fraction = self.expert_counts / self.total_tokens.clamp(min=1)
-        
-        # Uniform target distribution
-        uniform = 1.0 / self.num_experts
-        
-        # Load balancing loss: encourage uniform expert utilization
-        aux_loss = self.num_experts * torch.sum(expert_fraction * (expert_fraction - uniform).abs())
-        
+
+        # Fraction of tokens routed to each expert (no gradient through counts).
+        expert_fraction = (
+            self.expert_counts / self.total_tokens.clamp(min=1)
+        ).detach()
+
+        if router_logits is not None:
+            probs = F.softmax(router_logits.float(), dim=-1)
+            mean_prob = probs.mean(dim=0)
+            aux_loss = self.num_experts * torch.sum(expert_fraction * mean_prob)
+        else:
+            uniform = 1.0 / self.num_experts
+            aux_loss = self.num_experts * torch.sum(
+                expert_fraction * (expert_fraction - uniform).abs()
+            )
+
         # Reset counters
         self.expert_counts.zero_()
         self.total_tokens.zero_()
-        
+
         return aux_loss * self.config.router_aux_loss_coef
 
 
@@ -472,8 +488,8 @@ class MoELayer(nn.Module):
         output = shared_output + routed_output
         output = output.view(batch_size, seq_len, hidden)
         
-        # Aux loss
-        aux_loss = self.router.compute_aux_loss()
+        # Aux loss (differentiable router load-balancing objective in training)
+        aux_loss = self.router.compute_aux_loss(router_logits)
         
         return output, router_logits, aux_loss
 
@@ -586,6 +602,12 @@ class KSAMCV1Model(nn.Module):
         
         # Initialize weights
         self.apply(self._init_weights)
+
+    def reset_router_counters(self) -> None:
+        """Clear non-persistent router token counters between forward passes."""
+        for module in self.modules():
+            if isinstance(module, TopKRouter):
+                module.reset_counters()
 
     def reinitialize_non_persistent_buffers(self) -> None:
         """Recompute caches/buffers that are not stored in checkpoints.

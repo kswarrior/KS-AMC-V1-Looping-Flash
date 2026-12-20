@@ -373,6 +373,8 @@ def train_step(
     target_ids = target_ids.to(device, non_blocking=True)
     if label_mask is not None:
         label_mask = label_mask.to(device, non_blocking=True)
+    if hasattr(model, "reset_router_counters"):
+        model.reset_router_counters()
     
     # Mixed precision context
     dtype = torch.bfloat16 if config.mixed_precision == "bf16" else torch.float16
@@ -398,8 +400,6 @@ def train_step(
         loss = loss / config.gradient_accumulation_steps
     
     # Backward
-    if hasattr(model, "reset_router_counters"):
-        model.reset_router_counters()
     if scaler is not None:
         scaler.scale(loss).backward()
     else:
@@ -450,6 +450,8 @@ def evaluate(
 ) -> Dict[str, float]:
     """Evaluation loop (supports an optional assistant-token mask)."""
     model.eval()
+    if hasattr(model, "reset_router_counters"):
+        model.reset_router_counters()
     
     total_loss = 0.0
     total_tokens = 0
