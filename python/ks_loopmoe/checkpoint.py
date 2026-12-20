@@ -129,6 +129,55 @@ def tensor_sha256(tensor: torch.Tensor) -> str:
         return h.hexdigest()
 
 
+# Tensors larger than this are hashed straight from their contiguous file
+# byte range instead of being materialised as torch tensors.  For safetensors
+# the stored bytes of a tensor are exactly its contiguous in-memory layout,
+# so both paths produce identical SHA-256 digests; the file-range path keeps
+# multi-GB tables (e.g. the 262144 x 10752 per-layer embedding) out of RAM.
+LARGE_TENSOR_HASH_THRESHOLD = 256 * 1024 * 1024
+
+_DTYPE_BYTES = {
+    "F64": 8, "F32": 4, "F16": 2, "BF16": 2,
+    "I64": 8, "U64": 8, "I32": 4, "U32": 4,
+    "I16": 2, "U16": 2, "I8": 1, "U8": 1, "BOOL": 1,
+}
+
+
+def sha256_file_range(
+    path: str | os.PathLike[str],
+    begin: int,
+    length: int,
+    chunk_size: int = 64 * 1024 * 1024,
+) -> str:
+    """Stream-hash ``length`` bytes starting at ``begin`` in the file."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        fh.seek(begin)
+        remaining = length
+        while remaining > 0:
+            block = fh.read(min(chunk_size, remaining))
+            if not block:
+                raise IOError(f"Short read hashing {path} at offset {begin}")
+            h.update(block)
+            remaining -= len(block)
+    return h.hexdigest()
+
+
+def tensor_sha256_from_safetensors_file(
+    path: str | os.PathLike[str],
+    header: Dict[str, Any],
+    data_start: int,
+    key: str,
+) -> str:
+    """Hash one tensor from its safetensors file bytes (no materialisation)."""
+    from .streaming_safetensors import read_safetensors_header  # noqa: F401
+
+    info = header[key]
+    begin, end = info["data_offsets"]
+    length = end - begin
+    return sha256_file_range(path, data_start + begin, length)
+
+
 def build_integrity_manifest(
     checkpoint_path: str | os.PathLike[str],
     *,
