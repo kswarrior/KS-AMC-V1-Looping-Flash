@@ -391,16 +391,28 @@ def train_step(
     dtype = torch.bfloat16 if config.mixed_precision == "bf16" else torch.float16
     
     with autocast(device_type=device.type, dtype=dtype, enabled=config.mixed_precision != "fp32"):
-        outputs: KSAMCV1Output = model(
-            input_ids,
-            return_aux_loss=True,
-            return_router_logits=False,
-        )
-        
-        # Compute language-modelling loss on supervised tokens.
-        lm_loss, supervised_tokens = masked_lm_loss(
-            outputs.logits, target_ids, label_mask
-        )
+        if label_mask is not None:
+            positions, labels, supervised_tokens = supervised_positions_and_labels(
+                target_ids, label_mask
+            )
+            outputs: KSAMCV1Output = model(
+                input_ids,
+                return_aux_loss=True,
+                return_router_logits=False,
+                logits_positions=positions,
+            )
+            # Compute language-modelling loss only on supervised tokens.
+            if supervised_tokens > 0:
+                lm_loss = F.cross_entropy(outputs.logits, labels, ignore_index=-100)
+            else:
+                lm_loss = outputs.logits.sum() * 0.0
+        else:
+            outputs = model(
+                input_ids,
+                return_aux_loss=True,
+                return_router_logits=False,
+            )
+            lm_loss, supervised_tokens = masked_lm_loss(outputs.logits, target_ids, None)
         loss = lm_loss
         
         # Add aux loss
@@ -481,13 +493,27 @@ def evaluate(
             label_mask = label_mask.to(device, non_blocking=True)
         
         with autocast(device_type=device.type, dtype=dtype, enabled=config.mixed_precision != "fp32"):
-            outputs: KSAMCV1Output = model(
-                input_ids,
-                return_aux_loss=True,
-            )
-            loss, supervised = masked_lm_loss(
-                outputs.logits, target_ids, label_mask
-            )
+            if label_mask is not None:
+                positions, labels, supervised = supervised_positions_and_labels(
+                    target_ids, label_mask
+                )
+                outputs = model(
+                    input_ids,
+                    return_aux_loss=True,
+                    logits_positions=positions,
+                )
+                if supervised > 0:
+                    loss = F.cross_entropy(outputs.logits, labels, ignore_index=-100)
+                else:
+                    loss = outputs.logits.sum() * 0.0
+            else:
+                outputs = model(
+                    input_ids,
+                    return_aux_loss=True,
+                )
+                loss, supervised = masked_lm_loss(
+                    outputs.logits, target_ids, None
+                )
             if outputs.aux_loss is not None:
                 total_aux_loss += float(outputs.aux_loss.item()) * (
                     supervised if label_mask is not None else input_ids.numel()
