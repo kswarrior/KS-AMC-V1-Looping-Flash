@@ -745,6 +745,7 @@ def build_qwen_agent_data(
             "codealpaca": code_stats,
             "hermes_tools": tools_stats,
             "hermes_json": json_stats,
+            "alpaca_general": general_stats,
         },
         "examples_total_after_filter": len(examples),
         "examples_by_source": source_counts(examples),
@@ -755,6 +756,7 @@ def build_qwen_agent_data(
             "max_tokens_code": code_token_limit,
             "max_tokens_tool": int(max_tool_tokens),
             "max_tokens_json": int(max_json_tokens),
+            "max_tokens_general": int(max_general_tokens),
         },
         "split": {
             "seed": int(seed),
