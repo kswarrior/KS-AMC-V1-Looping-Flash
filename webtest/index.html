@@ -490,26 +490,134 @@
       return div;
     }
 
+    function buildRequestBody(text) {
+      const requestBody = { message: text, history };
+      if (serverMode === 'qwen_chat' && !agentOptions.hidden) {
+        requestBody.response_format = responseFormat.value;
+        requestBody.max_tokens = Number(maxTokensInput.value) || 512;
+        if (jsonSchemaInput.value.trim()) {
+          requestBody.json_schema = JSON.parse(jsonSchemaInput.value);
+        }
+        if (toolsInput.value.trim()) {
+          requestBody.tools = JSON.parse(toolsInput.value);
+        }
+      }
+      return requestBody;
+    }
+
+    function pushHistory(role, content) {
+      history.push({ role, content });
+      if (history.length > 24) history.splice(0, history.length - 24);
+    }
+
+    function reportAgentDiagnostics(data) {
+      if (!data) return;
+      if (data.mode === 'structured_json' && data.json_valid === false) {
+        addMessage('system', `JSON validation: ${(data.json_errors || []).join('; ') || 'invalid'}`, true);
+      }
+      if (data.mode === 'tools' && data.tool_parse_valid === false) {
+        addMessage('system', `Tool-call parse: ${(data.tool_errors || []).join('; ') || 'invalid'}`, true);
+      }
+    }
+
+    // Non-streaming path (legacy TinyStories / CodeParrot checkpoints).
+    async function regularChat(requestBody, typingDiv) {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody)
+      });
+      typingDiv.remove();
+      let data = {};
+      try { data = await response.json(); } catch (_) {}
+      if (response.ok) {
+        const reply = data.response || data.message || 'No response';
+        pushHistory('user', requestBody.message);
+        pushHistory('assistant', reply);
+        addMessage('assistant', reply);
+        reportAgentDiagnostics(data);
+      } else {
+        addMessage('system', `Error: ${data.error || response.status + ' ' + response.statusText}`, true);
+      }
+    }
+
+    // Streaming path (Qwen-derived checkpoints) via Server-Sent Events.
+    async function streamChat(requestBody, typingDiv) {
+      const response = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody)
+      });
+      if (!response.ok) {
+        let err = {};
+        try { err = await response.json(); } catch (_) {}
+        typingDiv.remove();
+        addMessage('system', `Error: ${err.error || response.status + ' ' + response.statusText}`, true);
+        return;
+      }
+
+      let bubble = null;
+      let fullText = '';
+      let finalData = null;
+      let streamError = null;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sep;
+        while ((sep = buffer.indexOf('\n\n')) >= 0) {
+          const rawEvent = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          for (const line of rawEvent.split('\n')) {
+            if (!line.startsWith('data: ')) continue;
+            let payload;
+            try { payload = JSON.parse(line.slice(6)); } catch (_) { continue; }
+            if (payload.error) { streamError = payload.error; continue; }
+            if (payload.text !== undefined) {
+              if (!bubble) {
+                typingDiv.remove();
+                bubble = addMessage('assistant', '').querySelector('.bubble');
+              }
+              fullText = payload.text;
+              bubble.textContent = fullText;
+              scrollToBottom();
+            }
+            if (payload.done) finalData = payload;
+          }
+        }
+      }
+
+      const reply = (finalData && finalData.text !== undefined) ? finalData.text : fullText;
+      if (!bubble) {
+        typingDiv.remove();
+        bubble = addMessage('assistant', '').querySelector('.bubble');
+      }
+      bubble.textContent = reply || '(empty response)';
+      pushHistory('user', requestBody.message);
+      pushHistory('assistant', reply || '');
+      if (streamError) {
+        addMessage('system', `Stream error: ${streamError}`, true);
+      }
+      reportAgentDiagnostics(finalData);
+    }
+
     async function sendMessage() {
       const text = input.value.trim();
       if (!text || isGenerating) return;
 
-      const requestBody = { message: text, history };
-      if (serverMode === 'qwen_chat' && !agentOptions.hidden) {
-        requestBody.response_format = responseFormat.value;
-        requestBody.max_tokens = Number(maxTokensInput.value) || 96;
-        try {
-          if (jsonSchemaInput.value.trim()) {
-            requestBody.json_schema = JSON.parse(jsonSchemaInput.value);
-          }
-          if (toolsInput.value.trim()) {
-            requestBody.tools = JSON.parse(toolsInput.value);
-          }
-        } catch (err) {
-          addMessage('system', `Invalid agent options JSON: ${err.message || err}`, true);
-          return;
-        }
+      let requestBody;
+      try {
+        requestBody = buildRequestBody(text);
+      } catch (err) {
+        addMessage('system', `Invalid agent options JSON: ${err.message || err}`, true);
+        return;
       }
+
+      const useStreaming = serverMode === 'qwen_chat';
 
       isGenerating = true;
       sendBtn.disabled = true;
@@ -525,33 +633,10 @@
       const typingDiv = showTyping();
 
       try {
-        const response = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody)
-        });
-
-        typingDiv.remove();
-
-        let data = {};
-        try {
-          data = await response.json();
-        } catch (_) {}
-
-        if (response.ok) {
-          const reply = data.response || data.message || 'No response';
-          history.push({ role: 'user', content: text });
-          history.push({ role: 'assistant', content: reply });
-          if (history.length > 24) history.splice(0, history.length - 24);
-          addMessage('assistant', reply);
-          if (data.mode === 'structured_json' && data.json_valid === false) {
-            addMessage('system', `JSON validation: ${(data.json_errors || []).join('; ') || 'invalid'}`, true);
-          }
-          if (data.mode === 'tools' && data.tool_parse_valid === false) {
-            addMessage('system', `Tool-call parse: ${(data.tool_errors || []).join('; ') || 'invalid'}`, true);
-          }
+        if (useStreaming) {
+          await streamChat(requestBody, typingDiv);
         } else {
-          addMessage('system', `Error: ${data.error || response.status + ' ' + response.statusText}`, true);
+          await regularChat(requestBody, typingDiv);
         }
       } catch (err) {
         typingDiv.remove();
