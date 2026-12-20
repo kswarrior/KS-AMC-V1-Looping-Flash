@@ -67,7 +67,10 @@ KS-AMC-V1-Looping-Flash/
 │   │   ├── cpu.py                # OMP/MKL/PyTorch thread + RSS helpers
 │   │   ├── quantization.py       # Dynamic INT8 CPU quantization
 │   │   ├── optimizations.py      # Staged freeze, LoRA, GaLore-style AdamW
-│   │   ├── training.py           # Training loop, staged schedule, recovery
+│   │   ├── training.py           # Masked training loop, staged schedule, recovery
+│   │   ├── chat.py               # Qwen chat template, JSON schema, tool calls
+│   │   ├── qwen_data.py          # Real CodeAlpaca/Hermes collection and packing
+│   │   ├── qwen_training.py      # Training audit and LoRA-merged export helpers
 │   │   ├── data.py               # Data loading (binary shards)
 │   │   └── eval.py               # Evaluation utilities
 │   ├── train.py                  # Main training script
