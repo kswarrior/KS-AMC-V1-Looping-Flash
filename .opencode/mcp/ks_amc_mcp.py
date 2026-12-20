@@ -400,6 +400,24 @@ def _inspect_checkpoint_path(path: Path) -> Dict[str, Any]:
             for k in ("format", "identity", "step", "metrics", "conversion")
             if k in meta
         }
+        training = meta.get("training")
+        if isinstance(training, dict):
+            training_history = training.get("training")
+            if isinstance(training_history, dict):
+                history = training_history.get("history")
+                training_summary = {
+                    "keys": sorted(training.keys()),
+                    "base_checkpoint": training.get("base_checkpoint"),
+                    "base_checkpoint_sha256": training.get("base_checkpoint_sha256"),
+                    "final_step": training_history.get("final_step"),
+                    "steps_completed": training_history.get("steps_completed"),
+                    "train_loss_last": training.get("train_loss_last"),
+                    "history_steps": len(history) if isinstance(history, list) else None,
+                    "evaluation": training.get("evaluation"),
+                }
+            else:
+                training_summary = {"keys": sorted(training.keys())}
+            result["training"] = training_summary
     if config_json is not None:
         result["config"] = config_json
     if integrity is not None:

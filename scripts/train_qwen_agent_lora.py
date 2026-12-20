@@ -298,6 +298,11 @@ def main() -> int:
         shuffle=False,
         seed=args.seed,
     )
+    if len(train_dataset) == 0 or len(val_dataset) == 0:
+        raise ValueError(
+            "Real dataset produced no usable packed windows; increase "
+            "sequence-length or relax token filters"
+        )
     train_loader = DataLoader(
         train_dataset, batch_size=args.batch_size, shuffle=False, num_workers=0
     )
