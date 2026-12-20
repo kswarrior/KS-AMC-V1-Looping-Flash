@@ -229,16 +229,16 @@ class OffloadedGemma4Engine:
             if block.section != "recurrent":
                 continue
             if block.num_routed_experts > 0:
-                w = torch.empty(block.num_routed_experts, hidden, generator=generator)
-                nn.init.normal_(w, 0.0, self.config.initializer_range)
+                w = torch.empty(block.num_routed_experts, hidden)
+                nn.init.normal_(w, 0.0, self.config.initializer_range, generator=generator)
                 state.routers[rec_idx] = nn.Parameter(w)
             state.loop_gates[rec_idx] = nn.Parameter(
                 torch.ones(self.config.num_recurrent_iterations)
             )
             if lora_rank > 0:
                 for e in range(block.num_routed_experts):
-                    a = torch.empty(lora_rank, inter, generator=generator)
-                    nn.init.normal_(a, 0.0, 1.0 / math.sqrt(max(lora_rank, 1)))
+                    a = torch.empty(lora_rank, inter)
+                    nn.init.normal_(a, 0.0, 1.0 / math.sqrt(max(lora_rank, 1)), generator=generator)
                     b = torch.zeros(hidden, lora_rank)
                     state.lora_A[(rec_idx, e)] = nn.Parameter(a)
                     state.lora_B[(rec_idx, e)] = nn.Parameter(b)
