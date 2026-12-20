@@ -448,13 +448,14 @@ class ChatHandler(SimpleHTTPRequestHandler):
                 "model": self.engine.full_name,
                 "ai_name": self.engine.ai_name,
                 "backend": "ks-amc",
-                "mode": "code" if self.engine.is_code_model else "chat",
+                "mode": self.engine.mode,
                 "checkpoint": str(self.engine.checkpoint_path),
                 "step": self.engine.step,
                 "parameters": self.engine.parameter_count,
                 "effective_depth": self.engine.config.effective_depth,
                 "vocab_size": self.engine.config.vocab_size,
                 "converted_from": self.engine.conversion.get("source_repo"),
+                "training": self.engine.training_metadata,
                 "checkpoint_format": self.engine.checkpoint_format,
                 "int8": self.engine.quantized_int8,
             })
@@ -482,31 +483,60 @@ class ChatHandler(SimpleHTTPRequestHandler):
             return
 
         history = data.get("history", [])
+        response_format = str(data.get("response_format", "text")).lower()
+        json_schema = data.get("json_schema")
+        tools = data.get("tools")
+        if response_format not in ("text", "json"):
+            self._send_json({"error": "response_format must be 'text' or 'json'"}, 400)
+            return
+        if response_format == "json" and not isinstance(json_schema, dict):
+            self._send_json({"error": "response_format='json' requires json_schema object"}, 400)
+            return
+        if tools is not None and not isinstance(tools, list):
+            self._send_json({"error": "tools must be a list"}, 400)
+            return
+
         default_tokens = 96 if self.engine.is_code_model else 80
-        default_temperature = 0.2 if self.engine.is_code_model else 0.7
-        default_top_p = 0.95 if self.engine.is_code_model else 0.9
+        if self.engine.is_qwen_chat:
+            default_tokens = 96
+            default_temperature = 0.2
+            default_top_p = 0.95
+        elif self.engine.is_code_model:
+            default_temperature = 0.2
+            default_top_p = 0.95
+        else:
+            default_temperature = 0.7
+            default_top_p = 0.9
         max_tokens = data.get("max_tokens", default_tokens)
         temperature = data.get("temperature", default_temperature)
         top_p = data.get("top_p", default_top_p)
 
         try:
             start_time = time.time()
-            response, tokens_generated = self.engine.generate(
+            response, tokens_generated, details = self.engine.generate(
                 message,
                 history=history,
                 max_new_tokens=max_tokens,
                 temperature=temperature,
                 top_p=top_p,
+                response_format=response_format,
+                json_schema=json_schema,
+                tools=tools,
             )
             elapsed = time.time() - start_time
-            self._send_json({
+            payload = {
                 "response": response,
                 "model": self.engine.full_name,
                 "ai_name": self.engine.ai_name,
+                "mode": self.engine.mode,
                 "tokens_generated": tokens_generated,
                 "time_seconds": round(elapsed, 3),
                 "step": self.engine.step,
-            })
+            }
+            payload.update(details)
+            self._send_json(payload)
+        except ValueError as e:
+            self._send_json({"error": f"Invalid request: {e}"}, 400)
         except Exception as e:
             self._send_json({"error": f"Generation failed: {e}"}, 500)
 
@@ -533,6 +563,12 @@ def main():
         help="Path to KS AMC checkpoint (.safetensors, .pt, or checkpoint directory)",
     )
     parser.add_argument("--tokenizer", default=None, help="Path to tokenizer.json or tokenizer directory")
+    parser.add_argument(
+        "--mode",
+        choices=["auto", "legacy", "qwen"],
+        default="auto",
+        help="Generation mode; auto detects Qwen-derived chat checkpoints",
+    )
     parser.add_argument("--threads", type=int, default=4, help="CPU threads for inference")
     parser.add_argument("--int8", action="store_true", help="Dynamic INT8 quantize Linear layers")
     parser.add_argument(
@@ -549,6 +585,7 @@ def main():
         args.tokenizer,
         int8=args.int8,
         keep_lm_head_fp32=args.keep_lm_head_fp32,
+        mode=args.mode,
     )
     ChatHandler.engine = engine
 
