@@ -163,9 +163,11 @@ class OffloadedGemma4Engine:
         self.header, self.data_start = read_safetensors_header(self.weights_path)
         self.source_keys = {k for k in self.header if k != "__metadata__"}
 
-        from safetensors import safe_open
-
-        self._st_handle = safe_open(str(self.weights_path), framework="pt", device="cpu")
+        # Direct file reads (no mmap): the OS page cache still accelerates
+        # repeated reads, but touched file pages never accumulate in the
+        # process RSS the way they do through a memory-mapped safetensors
+        # handle.  This keeps the 19.3 GB checkpoint bounded on small machines.
+        self._raw_fh = open(self.weights_path, "rb", buffering=0)
 
         # --- Resident tensors (small) ------------------------------------
         # Checkpoint tensors use KS AMC target naming (tok_emb.weight,
@@ -213,10 +215,30 @@ class OffloadedGemma4Engine:
         self._sync_trainable_from_checkpoint()
 
     # -- loading helpers ------------------------------------------------------
+    _RAW_DTYPE_MAP = {
+        "BF16": (torch.uint16, torch.bfloat16),
+        "F32": (torch.float32, torch.float32),
+        "F16": (torch.float16, torch.float16),
+    }
+
     def _load_tensor(self, key: str) -> Tensor:
+        """Read one tensor directly from the checkpoint file (no mmap)."""
         if key not in self.source_keys:
             raise KeyError(f"Missing tensor in checkpoint: {key}")
-        return self._st_handle.get_tensor(key)
+        info = self.header[key]
+        begin, end = info["data_offsets"]
+        length = end - begin
+        if info["dtype"] not in self._RAW_DTYPE_MAP:
+            raise ValueError(f"Unsupported dtype for direct read: {info['dtype']}")
+        base_dtype, target_dtype = self._RAW_DTYPE_MAP[info["dtype"]]
+        self._raw_fh.seek(self.data_start + begin)
+        raw = self._raw_fh.read(length)
+        if len(raw) != length:
+            raise IOError(f"Short read for tensor {key}")
+        flat = torch.frombuffer(bytearray(raw), dtype=base_dtype)
+        if base_dtype != target_dtype:
+            flat = flat.view(target_dtype)
+        return flat.view([int(s) for s in info["shape"]])
 
     def _build_trainable(self, lora_rank: int) -> None:
         spec = self.spec
@@ -637,7 +659,7 @@ class OffloadedGemma4Engine:
     def close(self) -> None:
         self.ple_embed.close()
         try:
-            self._st_handle.__exit__(None, None, None)
+            self._raw_fh.close()
         except Exception:
             pass
 
