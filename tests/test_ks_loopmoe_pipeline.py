@@ -40,6 +40,14 @@ from ks_loopmoe.convert import (
     create_conversion_model,
     validate_weight_mapping_integrity,
 )
+from ks_loopmoe.chat import (
+    DEFAULT_SYSTEM_PROMPT,
+    extract_json_value,
+    format_tool_call,
+    normalize_messages,
+    parse_tool_calls,
+    validate_json_schema,
+)
 from ks_loopmoe.inference import generate_text, load_checkpoint, load_tokenizer
 from ks_loopmoe.model import KSAMCV1Model, create_model
 from ks_loopmoe.optimizations import (
@@ -48,19 +56,34 @@ from ks_loopmoe.optimizations import (
     inject_lora,
     optimizer_state_nbytes,
 )
+from ks_loopmoe.qwen_data import (
+    AssistantPackedDataset,
+    build_qwen_agent_data,
+    pack_examples_with_mask,
+    select_split,
+)
+from ks_loopmoe.qwen_training import (
+    export_trained_serving_checkpoint,
+    snapshot_trainable_parameters,
+    summarize_parameter_updates,
+)
 from ks_loopmoe.quantization import estimate_model_bytes, quantize_dynamic_int8
 from ks_loopmoe.training import (
     TrainingConfig,
     create_optimizer,
     find_latest_valid_checkpoint,
     load_checkpoint as load_training_checkpoint,
+    masked_lm_loss,
     save_checkpoint,
     stage_for_step,
+    supervised_positions_and_labels,
     train_step,
 )
 
 CONVERTED_CHECKPOINT = ROOT / "checkpoints" / "ks_amc_flash_codeparrot" / "model.safetensors"
 CONVERTED_TOKENIZER = ROOT / "checkpoints" / "ks_amc_flash_codeparrot"
+QWEN_CHECKPOINT = ROOT / "checkpoints" / "ks_amc_flash_qwen_coder"
+QWEN_TOKENIZER = ROOT / "checkpoints" / "ks_amc_flash_qwen_coder"
 
 
 def tiny_config(**overrides) -> KSAMCV1Config:
