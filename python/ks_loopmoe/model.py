@@ -55,29 +55,44 @@ def make_norm(config: KSAMCV1Config, hidden_size: Optional[int] = None) -> nn.Mo
     return RMSNorm(size, config.norm_eps)
 
 
-def apply_rotary_emb(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
-    """Apply rotary embeddings to query/key tensors."""
+def apply_rotary_emb(
+    x: Tensor,
+    cos: Tensor,
+    sin: Tensor,
+    style: str = "ks_v1",
+) -> Tensor:
+    """Apply rotary embeddings to query/key tensors.
+
+    ``style="ks_v1"`` preserves the original KS AMC V1 convention.
+    ``style="hf_rotate_half"`` matches Hugging Face's rotate_half convention
+    used by Qwen2/Qwen2.5 (``q*cos + rotate_half(q)*sin``).
+    """
     # x: [batch, seq_len, num_heads, head_dim]
     # cos, sin: [seq_len, head_dim//2] (from RotaryEmbedding)
     orig_dtype = x.dtype
     x = x.float()
     cos = cos.float()
     sin = sin.float()
-    
+
     # Reshape cos/sin for broadcasting: [1, seq_len, 1, head_dim//2]
-    # x has shape [batch, seq_len, num_heads, head_dim]
     if cos.dim() == 2:
-        cos = cos.unsqueeze(0).unsqueeze(2)  # [1, seq_len, 1, head_dim//2]
+        cos = cos.unsqueeze(0).unsqueeze(2)
         sin = sin.unsqueeze(0).unsqueeze(2)
-    
+
     # Split last dim into two halves
     d = x.shape[-1] // 2
     x1, x2 = x[..., :d], x[..., d:]
-    
-    # Apply rotation
-    y1 = x1 * cos + x2 * sin
-    y2 = x1 * (-sin) + x2 * cos
-    
+
+    if style == "hf_rotate_half":
+        # rotate_half(cat(x1, x2)) == cat(-x2, x1); cos/sin are repeated
+        # across both halves exactly like HF Qwen2RotaryEmbedding.
+        y1 = x1 * cos - x2 * sin
+        y2 = x2 * cos + x1 * sin
+    else:
+        # Original KS AMC V1 rotation.
+        y1 = x1 * cos + x2 * sin
+        y2 = x1 * (-sin) + x2 * cos
+
     return torch.cat([y1, y2], dim=-1).to(orig_dtype)
 
 
@@ -138,12 +153,16 @@ class GroupedQueryAttention(nn.Module):
         self.head_dim = config.head_dim
         self.num_kv_groups = self.num_heads // self.num_kv_heads
         
-        # Projections
-        proj_bias = getattr(config, "use_bias", False)
-        self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=proj_bias)
-        self.k_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=proj_bias)
-        self.v_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=proj_bias)
-        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=proj_bias)
+        # Projections (optional per-projection biases for Qwen2 compatibility)
+        legacy_bias = getattr(config, "use_bias", False)
+        qkv_bias = getattr(config, "qkv_bias", None)
+        o_bias = getattr(config, "o_bias", None)
+        qkv_bias = legacy_bias if qkv_bias is None else qkv_bias
+        o_bias = legacy_bias if o_bias is None else o_bias
+        self.q_proj = nn.Linear(self.hidden_size, self.num_heads * self.head_dim, bias=qkv_bias)
+        self.k_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=qkv_bias)
+        self.v_proj = nn.Linear(self.hidden_size, self.num_kv_heads * self.head_dim, bias=qkv_bias)
+        self.o_proj = nn.Linear(self.num_heads * self.head_dim, self.hidden_size, bias=o_bias)
         
         # QK-Norm
         self.use_qk_norm = config.use_qk_norm
@@ -152,6 +171,7 @@ class GroupedQueryAttention(nn.Module):
             self.k_norm = make_norm(config, self.head_dim)
         
         # RoPE
+        self.rope_style = getattr(config, "rope_style", "ks_v1")
         self.rotary = RotaryEmbedding(
             self.head_dim,
             config.max_sequence_length,
@@ -206,8 +226,8 @@ class GroupedQueryAttention(nn.Module):
         
         # Apply RoPE (when enabled)
         if cos is not None and sin is not None:
-            q = apply_rotary_emb(q, cos, sin)
-            k = apply_rotary_emb(k, cos, sin)
+            q = apply_rotary_emb(q, cos, sin, style=self.rope_style)
+            k = apply_rotary_emb(k, cos, sin, style=self.rope_style)
         
         # Handle KV cache for inference
         has_kv_cache = kv_cache is not None
@@ -276,7 +296,9 @@ class Expert(nn.Module):
         super().__init__()
         self.config = config
         self.activation = (getattr(config, "activation", "swiglu") or "swiglu").lower()
-        expert_bias = getattr(config, "use_bias", False)
+        expert_bias = getattr(config, "mlp_bias", None)
+        if expert_bias is None:
+            expert_bias = getattr(config, "use_bias", False)
 
         if self.activation == "swiglu":
             # SwiGLU: gate + up projection, then down projection
@@ -750,7 +772,7 @@ class KSAMCV1Model(nn.Module):
         temperature: float = 1.0,
         top_k: Optional[int] = None,
         top_p: float = 1.0,
-        eos_token_id: Optional[int] = None,
+        eos_token_id: Optional[int | List[int] | Tuple[int, ...]] = None,
     ) -> Tensor:
         """Autoregressive generation with a per-effective-layer KV cache."""
         self.eval()
@@ -768,6 +790,18 @@ class KSAMCV1Model(nn.Module):
             + len(self.suffix_blocks)
         )
         kv_cache = [None] * num_effective_layers
+
+        if eos_token_id is None:
+            eos_ids: List[int] = []
+        elif isinstance(eos_token_id, (list, tuple)):
+            eos_ids = [int(x) for x in eos_token_id]
+        else:
+            eos_ids = [int(eos_token_id)]
+        eos_tensor = (
+            torch.tensor(eos_ids, dtype=torch.long, device=input_ids.device)
+            if eos_ids
+            else None
+        )
 
         generated = input_ids
         next_input = input_ids
@@ -812,8 +846,10 @@ class KSAMCV1Model(nn.Module):
 
             generated = torch.cat([generated, next_token], dim=1)
 
-            if eos_token_id is not None and (next_token == eos_token_id).all():
-                break
+            if eos_tensor is not None:
+                is_eos = (next_token.unsqueeze(-1) == eos_tensor).any(dim=-1).all()
+                if is_eos:
+                    break
             next_input = next_token
 
         return generated

@@ -51,7 +51,15 @@ class KSAMCV1Config:
     # Architecture compatibility options used by pretrained weight conversion.
     # Defaults preserve the original KS AMC V1 architecture.
     use_bias: bool = False
+    # Optional per-projection bias overrides.  ``None`` falls back to
+    # ``use_bias`` so existing configs/checkpoints are unchanged.
+    qkv_bias: Optional[bool] = None
+    o_bias: Optional[bool] = None
+    mlp_bias: Optional[bool] = None
     use_rope: bool = True
+    # RoPE rotation convention: "ks_v1" preserves earlier checkpoints;
+    # "hf_rotate_half" matches Hugging Face Qwen2/Llama rotate_half exactly.
+    rope_style: str = "ks_v1"
     use_learned_positions: bool = False
     use_embedding_norm: bool = True
     
