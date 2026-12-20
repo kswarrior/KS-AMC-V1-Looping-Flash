@@ -199,6 +199,8 @@ def _summarize_conversion_report(report: Optional[Dict[str, Any]]) -> Optional[D
         "integrity_validation",
         "mapping",
         "memory",
+        "conversion_step",
+        "training",
         "passed",
         "total_time_seconds",
     ):
