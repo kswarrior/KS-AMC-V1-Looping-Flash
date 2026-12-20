@@ -354,15 +354,16 @@ class KSAMCEngine:
             token_count = len(
                 self.tokenizer.encode(small_talk, add_special_tokens=False).ids
             )
-            return small_talk, token_count
+            return small_talk, token_count, {"mode": "small_talk"}
 
         if self.is_code_model:
-            return self._generate_code(
+            text, token_count = self._generate_code(
                 message,
                 max_new_tokens=max_new_tokens,
                 temperature=temperature,
                 top_p=top_p,
             )
+            return text, token_count, {"mode": "code"}
 
         prompt = self._prompt_for(message)
         ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
@@ -424,7 +425,7 @@ class KSAMCEngine:
                 "I'm still learning to chat — try asking me about your code "
                 "or for a short story."
             )
-        return text, len(new_tokens)
+        return text, len(new_tokens), {"mode": "chat"}
 
 
 class ChatHandler(SimpleHTTPRequestHandler):

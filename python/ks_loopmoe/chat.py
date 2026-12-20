@@ -416,13 +416,19 @@ def generate_structured_json(
     schema: Dict[str, Any],
     *,
     system_prompt: Optional[str] = None,
+    history: Optional[Sequence[Dict[str, Any]]] = None,
     max_new_tokens: int = 96,
     temperature: float = 0.0,
     top_k: Optional[int] = None,
     top_p: float = 1.0,
     tokenizer_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Prompt the model for JSON matching ``schema`` and validate the output."""
+    """Prompt the model for JSON matching ``schema`` and validate the output.
+
+    ``history`` optionally supplies earlier conversation turns.  The final
+    user turn is always ``prompt``; the KS AMC system prompt (or explicit
+    ``system_prompt``) carries the JSON Schema instruction.
+    """
     schema_text = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
     base_system = system_prompt if system_prompt is not None else DEFAULT_SYSTEM_PROMPT
     system = (
@@ -431,10 +437,9 @@ def generate_structured_json(
         "that conforms to this JSON Schema:\n<json_schema>\n"
         f"{schema_text}\n</json_schema>"
     )
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": prompt},
-    ]
+    messages = [dict(item) for item in (history or []) if isinstance(item, dict)]
+    messages.append({"role": "user", "content": prompt})
+    messages = normalize_messages(messages, system_prompt=system)
     result = generate_chat(
         model,
         tokenizer,
