@@ -610,6 +610,31 @@ def build_qwen_agent_data(
             counts[key] = counts.get(key, 0) + 1
         return counts
 
+    def kind_counts(items: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for item in items:
+            key = str(item.get("kind"))
+            counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    def kind_tokens(items: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
+        counts: Dict[str, Dict[str, int]] = {}
+        for item in items:
+            key = str(item.get("kind"))
+            entry = counts.setdefault(
+                key, {"examples": 0, "total_tokens": 0, "assistant_tokens": 0}
+            )
+            ids = item.get("token_ids") or []
+            prompt = int(item.get("prompt_tokens", 0))
+            entry["examples"] += 1
+            entry["total_tokens"] += len(ids)
+            entry["assistant_tokens"] += max(0, len(ids) - prompt)
+        return counts
+
+    def prefix_exact_counts(items: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+        exact = sum(1 for item in items if item.get("prompt_prefix_exact"))
+        return {"exact": exact, "total": len(items)}
+
     report = {
         "datasets": {
             "codealpaca": code_stats,
@@ -618,6 +643,8 @@ def build_qwen_agent_data(
         },
         "examples_total_after_filter": len(examples),
         "examples_by_source": source_counts(examples),
+        "examples_by_kind": kind_counts(examples),
+        "tokens_by_kind": kind_tokens(examples),
         "filters": {
             "min_tokens": int(min_tokens),
             "max_tokens_code": code_token_limit,
@@ -631,6 +658,10 @@ def build_qwen_agent_data(
             "val_examples": len(val_examples),
             "train_by_source": source_counts(train_examples),
             "val_by_source": source_counts(val_examples),
+            "train_by_kind": kind_counts(train_examples),
+            "val_by_kind": kind_counts(val_examples),
+            "train_prefix_exact": prefix_exact_counts(train_examples),
+            "val_prefix_exact": prefix_exact_counts(val_examples),
             "train_tokens": len(train_tokens),
             "val_tokens": len(val_tokens),
             "train_supervised_assistant_tokens": train_supervised_tokens,
