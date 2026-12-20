@@ -124,6 +124,10 @@ class CodeCorpus:
                     path = (data_dir.parent / path).resolve()
                 if not path.exists():
                     continue
+                # Keep the resolved path on the record: manifest paths are
+                # relative to the repository/data root, not the process cwd.
+                record = dict(record)
+                record["_resolved_path"] = str(path)
                 records.append(record)
         # Deterministic ordering, then select code-first with a text minority.
         records.sort(key=lambda r: r["hash"])
@@ -147,7 +151,7 @@ class CodeCorpus:
                 capped.append(r)
                 running += int(r.get("size_bytes", 0))
             selected = capped
-        self.selected_files = [str(Path(r["path"]).resolve()) for r in selected]
+        self.selected_files = [r["_resolved_path"] for r in selected]
         self.language_counts: Dict[str, int] = {}
         for r in selected:
             lang = str(r.get("language", "unknown"))
@@ -487,6 +491,7 @@ def train_gemma4(
         )
         _restore_torch_rng(rng_state)
         resumed_from_state = True
+        prior_sessions = 0
         report_path = output_dir / "training_report.json"
         if report_path.exists():
             try:
@@ -507,6 +512,8 @@ def train_gemma4(
                 prior_sessions = int(prior_training.get("sessions") or 1)
             except Exception:
                 prior_history = []
+        if prior_sessions <= 0:
+            prior_sessions = 1
         print(
             f"Resuming from step {start_step}, cursor {cursor} "
             f"(prior history entries: {len(prior_history)})",
