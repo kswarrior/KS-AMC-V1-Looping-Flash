@@ -1,33 +1,32 @@
 """Memory-bounded runtime for the full Gemma-4-derived LoopMoE checkpoint.
 
-The converted 42-layer model is ~9.8B parameters (~19.5 GB BF16) and cannot
+The converted 42-layer model is ~9.8B parameters (~18.4 GB BF16) and cannot
 be resident on a 12 GB CPU machine.  This engine runs it anyway:
 
 * **Resident**: token embedding (needed every step for the tied LM head),
-  PLE context projection + norm, final norm, and the trainable components
+  PLE context projection + norm, final norm, small per-block tensors (norms,
+  q/k norms, PLE gate/projection, layer_scalar) and the trainable components
   (routers, recurrent loop gates, optional expert-LoRA deltas) in fp32.
 * **Streamed**: every other frozen weight (attention projections, expert
-  FFNs, per-block norms/PLE tensors/layer_scalar) is fetched tensor-by-tensor
-  from the memory-mapped checkpoint at each block execution and injected into
-  a freshly materialised block module.  With gradient checkpointing the block
-  is re-materialised and re-injected during backward (deterministic), so peak
-  weight memory is one block, never the model.
+  FFNs) is fetched tensor-by-tensor from the memory-mapped checkpoint at each
+  block execution and injected into a freshly materialised block module.
+  With gradient checkpointing the block is re-materialised and re-injected
+  during backward (deterministic), so peak frozen-weight memory is one block,
+  never the model.
 * **PLE table** (262144 x 10752, 5.6 GB): rows are gathered directly from
   the file (only the requested token rows are touched), never materialised.
 
-The block computation itself is the exact ``Gemma4Block`` from
-``ks_loopmoe.gemma4`` (reference-validated against the official
-transformers implementation), so the engine cannot drift from the validated
-math.
+The block computation itself is the exact reference-validated ``Gemma4Block``
+from :mod:`ks_loopmoe.gemma4`, so the engine cannot drift from the validated
+math.  Trainable components are fp32 ``nn.Parameter`` objects shared into the
+per-execution blocks; frozen weights stay bf16.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import os
-import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -37,11 +36,7 @@ import torch.nn.functional as F
 import torch.utils.checkpoint
 from torch import Tensor
 
-from .checkpoint import (
-    pack_state_to_safetensors,
-    read_safetensors_metadata,
-    unpack_state_from_safetensors,
-)
+from .checkpoint import read_safetensors_metadata
 from .config import KSAMCV1Config
 from .gemma4 import (
     Gemma4Block,
@@ -56,7 +51,7 @@ class RowGatherEmbedding:
     """Gather embedding rows straight from a safetensors file region.
 
     Avoids materialising multi-GB embedding tables; only the requested rows
-    are read (OS page cache makes repeated small reads cheap).
+    are read (the OS page cache makes repeated small reads cheap).
     """
 
     def __init__(self, path: Path, key: str, header: Dict[str, Any], data_start: int):
@@ -72,20 +67,20 @@ class RowGatherEmbedding:
 
     def gather(self, ids: Tensor) -> Tensor:
         """Return ``[len(ids), width]`` BF16 rows for the given flat ids."""
-        ids_list = ids.reshape(-1).tolist()
-        out = torch.empty((len(ids_list), self.width), dtype=torch.bfloat16)
+        ids_list = [int(i) for i in ids.reshape(-1).tolist()]
         if not ids_list:
-            return out
-        ids_t = torch.tensor(ids_list, dtype=torch.long)
-        if int(ids_t.max().item()) >= self.shape[0] or int(ids_t.min().item()) < 0:
+            return torch.empty((0, self.width), dtype=torch.bfloat16)
+        if min(ids_list) < 0 or max(ids_list) >= self.shape[0]:
             raise IndexError("token id out of range for embedding table")
-        buf = torch.empty((len(ids_list), self.width), dtype=torch.uint16)
+        raw = bytearray(len(ids_list) * self.row_bytes)
+        view = memoryview(raw)
         for i, tok_id in enumerate(ids_list):
             self._fh.seek(self.begin + tok_id * self.row_bytes)
-            chunk = self._fh.readinto(buf[i].numpy().view("uint8") if False else _as_u8(buf, i))
+            chunk = self._fh.readinto(view[i * self.row_bytes : (i + 1) * self.row_bytes])
             if chunk != self.row_bytes:
                 raise IOError(f"Short read gathering row {tok_id}")
-        return buf.view(torch.bfloat16)
+        out = torch.frombuffer(raw, dtype=torch.uint16)
+        return out.view(torch.bfloat16).reshape(len(ids_list), self.width).clone()
 
     def close(self) -> None:
         try:
@@ -94,39 +89,42 @@ class RowGatherEmbedding:
             pass
 
 
-def _as_u8(buf: torch.Tensor, row: int) -> memoryview:
-    """Memoryview of one uint16 row reinterpreted as bytes (for readinto)."""
-    flat = buf.view(-1)
-    start = row * buf.shape[-1]
-    end = start + buf.shape[-1]
-    return flat[start:end].untyped_storage().memory_view()[: 0] if False else memoryview(
-        flat.numpy()[start:end].data
-    )
-
-
 @dataclass
 class TrainableState:
-    """The small, genuinely-new trainable components of the model."""
+    """The small, genuinely-new trainable components of the model.
 
-    routers: Dict[int, Tensor]  # recurrent block index -> [num_routed, hidden]
-    loop_gates: Dict[int, Tensor]  # recurrent block index -> [iterations]
-    lora_A: Dict[Tuple[int, int], Tensor]  # (block, expert) -> [r, intermediate]
-    lora_B: Dict[Tuple[int, int], Tensor]  # (block, expert) -> [hidden, r]
+    ``routers``/``loop_gates`` are keyed by recurrent-block index; LoRA
+    matrices are keyed by ``(recurrent_block_index, expert_index)``.  Values
+    are fp32 ``nn.Parameter`` objects shared with the execution blocks.
+    """
+
+    routers: Dict[int, nn.Parameter] = field(default_factory=dict)
+    loop_gates: Dict[int, nn.Parameter] = field(default_factory=dict)
+    lora_A: Dict[Tuple[int, int], nn.Parameter] = field(default_factory=dict)
+    lora_B: Dict[Tuple[int, int], nn.Parameter] = field(default_factory=dict)
 
     def named_tensors(self) -> Dict[str, Tensor]:
         out: Dict[str, Tensor] = {}
-        for idx, t in self.routers.items():
+        for idx, t in sorted(self.routers.items()):
             out[f"routers.{idx}"] = t
-        for idx, t in self.loop_gates.items():
+        for idx, t in sorted(self.loop_gates.items()):
             out[f"loop_gates.{idx}"] = t
-        for (b, e), t in self.lora_A.items():
+        for (b, e), t in sorted(self.lora_A.items()):
             out[f"lora_A.{b}.{e}"] = t
-        for (b, e), t in self.lora_B.items():
+        for (b, e), t in sorted(self.lora_B.items()):
             out[f"lora_B.{b}.{e}"] = t
         return out
 
     def total_params(self) -> int:
         return sum(int(t.numel()) for t in self.named_tensors().values())
+
+    def clone(self) -> "TrainableState":
+        return TrainableState(
+            routers={k: v.detach().clone() for k, v in self.routers.items()},
+            loop_gates={k: v.detach().clone() for k, v in self.loop_gates.items()},
+            lora_A={k: v.detach().clone() for k, v in self.lora_A.items()},
+            lora_B={k: v.detach().clone() for k, v in self.lora_B.items()},
+        )
 
 
 class OffloadedGemma4Engine:
@@ -139,7 +137,6 @@ class OffloadedGemma4Engine:
         dtype: torch.dtype = torch.bfloat16,
         lora_rank: int = 0,
         seed: int = 42,
-        threads: int = 4,
     ):
         self.checkpoint_dir = Path(checkpoint_dir)
         self.dtype = dtype
@@ -157,12 +154,11 @@ class OffloadedGemma4Engine:
         self.metadata = meta
         self.conversion = meta.get("conversion") or {}
 
-        # LoRA rank override for training builds (checkpoint stores rank 0).
+        # LoRA rank override for training builds (step-0 checkpoints store 0).
         if lora_rank > 0:
             self.config.gemma4 = dict(self.config.gemma4)
             self.config.gemma4["expert_lora_rank"] = int(lora_rank)
         self.spec = Gemma4Spec.from_config(self.config)
-        spec = self.spec
 
         self.header, self.data_start = read_safetensors_header(self.weights_path)
         self.source_keys = {k for k in self.header if k != "__metadata__"}
@@ -171,8 +167,8 @@ class OffloadedGemma4Engine:
 
         self._st_handle = safe_open(str(self.weights_path), framework="pt", device="cpu")
 
-        # --- Resident small tensors -------------------------------------
         lm = "model.language_model."
+        # --- Resident tensors (small) ------------------------------------
         self.tok_emb = self._load_tensor(lm + "embed_tokens.weight").to(dtype)
         self.per_layer_model_projection = self._load_tensor(
             lm + "per_layer_model_projection.weight"
@@ -181,15 +177,16 @@ class OffloadedGemma4Engine:
             lm + "per_layer_projection_norm.weight"
         ).to(dtype)
         self.final_norm_weight = self._load_tensor(lm + "norm.weight").to(dtype)
-
         self.ple_embed = RowGatherEmbedding(
-            self.weights_path, lm + "embed_tokens_per_layer.weight", self.header, self.data_start
+            self.weights_path,
+            lm + "embed_tokens_per_layer.weight",
+            self.header,
+            self.data_start,
         )
 
-        # Per-block resident scalars (tiny): norms, q/k norms, PLE gate/proj,
-        # layer_scalar.  Keyed by block path.
+        # Per-block resident small tensors (tiny; avoid re-fetching per exec).
         self.block_small: Dict[str, Dict[str, Tensor]] = {}
-        for block in spec.blocks:
+        for block in self.spec.blocks:
             src = f"{lm}layers.{block.source_layer}."
             small = {
                 "input_layernorm.weight": self._load_tensor(src + "input_layernorm.weight").to(dtype),
@@ -206,62 +203,93 @@ class OffloadedGemma4Engine:
                 small["attention.k_norm.weight"] = self._load_tensor(src + "self_attn.k_norm.weight").to(dtype)
             self.block_small[block.block_path] = small
 
-        # --- RoPE tables (computed, not stored) --------------------------
         self._cos_sin_cache: Dict[Tuple[str, int, int], Tuple[Tensor, Tensor]] = {}
 
-        # --- Trainable components ---------------------------------------
-        torch.manual_seed(seed)
+        # --- Trainable components -----------------------------------------
         self.trainable: Optional[nn.Module] = None
-        if lora_rank >= 0 and self._wants_trainable():
-            self.trainable = self._build_trainable(lora_rank)
+        self._trainable_state: Optional[TrainableState] = None
+        self._build_trainable(lora_rank)
+        self._sync_trainable_from_checkpoint()
 
-    # -- loading helpers ---------------------------------------------------
-    def _wants_trainable(self) -> bool:
-        return True
+    # -- loading helpers ------------------------------------------------------
+    def _load_tensor(self, key: str) -> Tensor:
+        if key not in self.source_keys:
+            raise KeyError(f"Missing tensor in checkpoint: {key}")
+        return self._st_handle.get_tensor(key)
 
-    def _build_trainable(self, lora_rank: int) -> nn.Module:
+    def _build_trainable(self, lora_rank: int) -> None:
         spec = self.spec
         hidden = spec.hidden_size
         inter = spec.intermediate_size
-        module = nn.Module()
-        state = TrainableState(routers={}, loop_gates={}, lora_A={}, lora_B={})
+        generator = torch.Generator().manual_seed(self.seed)
+        state = TrainableState()
         rec_idx = 0
         for block in spec.blocks:
             if block.section != "recurrent":
                 continue
             if block.num_routed_experts > 0:
-                w = torch.empty(block.num_routed_experts, hidden)
+                w = torch.empty(block.num_routed_experts, hidden, generator=generator)
                 nn.init.normal_(w, 0.0, self.config.initializer_range)
                 state.routers[rec_idx] = nn.Parameter(w)
-            state.loop_gates[rec_idx] = nn.Parameter(torch.ones(self.config.num_recurrent_iterations))
+            state.loop_gates[rec_idx] = nn.Parameter(
+                torch.ones(self.config.num_recurrent_iterations)
+            )
             if lora_rank > 0:
                 for e in range(block.num_routed_experts):
-                    a = torch.empty(lora_rank, inter)
+                    a = torch.empty(lora_rank, inter, generator=generator)
                     nn.init.normal_(a, 0.0, 1.0 / math.sqrt(max(lora_rank, 1)))
                     b = torch.zeros(hidden, lora_rank)
                     state.lora_A[(rec_idx, e)] = nn.Parameter(a)
                     state.lora_B[(rec_idx, e)] = nn.Parameter(b)
             rec_idx += 1
-        for name, param in state.named_parameters():
+        module = nn.Module()
+        for name, param in state.named_tensors().items():
             module.register_parameter(name.replace(".", "_"), param)
-        module._ks_state = state  # typed accessor
-        module.train()
-        return module
+        self.trainable = module
+        self._trainable_state = state
+
+    def _sync_trainable_from_checkpoint(self) -> None:
+        """Load checkpoint router/loop_gate values into the trainable state.
+
+        Step-0 checkpoints contain seeded router weights and ones loop gates;
+        trained exports contain the trained values.  LoRA deltas are absent
+        from step-0 checkpoints (B stays zero => exact preservation).
+        """
+        spec = self.spec
+        state = self._trainable_state
+        if state is None:
+            return
+        lm = "model.language_model."
+        rec_idx = 0
+        with torch.no_grad():
+            for block in spec.blocks:
+                if block.section != "recurrent":
+                    continue
+                router_key = f"{block.block_path}.moe.router.router.weight"
+                if router_key in state.routers and router_key in self.source_keys:
+                    ckpt_w = self._load_tensor(router_key)
+                    state.routers[rec_idx].copy_(ckpt_w.to(state.routers[rec_idx].dtype))
+                gate_key = f"{block.block_path}.loop_gate"
+                if gate_key in self.source_keys:
+                    ckpt_g = self._load_tensor(gate_key)
+                    state.loop_gates[rec_idx].copy_(ckpt_g.to(state.loop_gates[rec_idx].dtype))
+                rec_idx += 1
+        del lm
 
     def load_trainable_state(self, state: TrainableState) -> None:
         """Overwrite trainable components with values loaded from disk."""
-        if self.trainable is None:
-            self.trainable = self._build_trainable(
-                int(self.config.gemma4.get("expert_lora_rank", 0))
-            )
-        ts = self.trainable._ks_state
+        ts = self._trainable_state
+        if ts is None:
+            raise RuntimeError("Engine has no trainable state")
         with torch.no_grad():
             for idx, t in state.routers.items():
-                if idx in ts.routers and ts.routers[idx].shape == t.shape:
-                    ts.routers[idx].copy_(t.to(ts.routers[idx].dtype))
+                if idx not in ts.routers:
+                    raise KeyError(f"Unexpected router index {idx}")
+                if ts.routers[idx].shape != t.shape:
+                    raise ValueError(f"Router {idx} shape mismatch")
+                ts.routers[idx].copy_(t.to(ts.routers[idx].dtype))
             for idx, t in state.loop_gates.items():
-                if idx in ts.loop_gates:
-                    ts.loop_gates[idx].copy_(t.to(ts.loop_gates[idx].dtype))
+                ts.loop_gates[idx].copy_(t.to(ts.loop_gates[idx].dtype))
             for key, t in state.lora_A.items():
                 if key in ts.lora_A:
                     ts.lora_A[key].copy_(t.to(ts.lora_A[key].dtype))
@@ -270,28 +298,21 @@ class OffloadedGemma4Engine:
                     ts.lora_B[key].copy_(t.to(ts.lora_B[key].dtype))
 
     def trainable_state(self) -> TrainableState:
-        return self.trainable._ks_state
+        assert self._trainable_state is not None
+        return self._trainable_state
 
-    def trainable_parameters(self) -> List[Tuple[str, Tensor]]:
+    def trainable_parameters(self) -> List[Tuple[str, nn.Parameter]]:
         if self.trainable is None:
             return []
-        return [(name, p) for name, p in self.trainable.named_parameters()]
+        return list(self.trainable.named_parameters())
 
-    def _load_tensor(self, key: str) -> Tensor:
-        if key not in self.source_keys:
-            raise KeyError(f"Missing tensor in checkpoint: {key}")
-        return self._st_handle.get_tensor(key)
-
-    # -- block materialisation ---------------------------------------------
+    # -- block materialisation ---------------------------------------------------
     def _fetch_block_weights(self, block: Gemma4BlockSpec) -> Dict[str, Tensor]:
         """Stream one block's frozen weights from the checkpoint."""
         lm = "model.language_model."
         src = f"{lm}layers.{block.source_layer}."
         path = block.block_path
-        small = self.block_small[path]
-        weights: Dict[str, Tensor] = {
-            f"{k}": v for k, v in small.items()
-        }
+        weights: Dict[str, Tensor] = dict(self.block_small[path])
         weights["attention.q_proj.weight"] = self._load_tensor(src + "self_attn.q_proj.weight")
         weights["attention.o_proj.weight"] = self._load_tensor(src + "self_attn.o_proj.weight")
         if not block.is_kv_shared:
@@ -309,12 +330,16 @@ class OffloadedGemma4Engine:
     def _materialise_block(
         self, block: Gemma4BlockSpec, weights: Dict[str, Tensor]
     ) -> Gemma4Block:
-        with torch.device("meta"):
-            blk = Gemma4Block(self.config, self.spec, block)
-        blk = blk.to_empty(device="cpu")
-        blk = blk.to(self.dtype)
-        # Inject streamed weights (names mirror the module attribute paths).
-        mapping = {
+        prev_default = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(self.dtype)
+            with torch.device("meta"):
+                blk = Gemma4Block(self.config, self.spec, block)
+            blk = blk.to_empty(device="cpu")
+        finally:
+            torch.set_default_dtype(prev_default)
+
+        mapping: Dict[str, Tensor] = {
             "input_layernorm.weight": blk.input_layernorm.weight,
             "post_attention_layernorm.weight": blk.post_attention_layernorm.weight,
             "pre_feedforward_layernorm.weight": blk.pre_feedforward_layernorm.weight,
@@ -333,7 +358,7 @@ class OffloadedGemma4Engine:
         for kind in ("shared_experts", "routed_experts"):
             experts = getattr(blk.moe, kind)
             for j, expert in enumerate(experts):
-                base = f"{blk.moe.block.block_path}.moe.{kind}.{j}"
+                base = f"{block.block_path}.moe.{kind}.{j}"
                 if f"{base}.gate_proj.weight" in weights:
                     mapping[f"{base}.gate_proj.weight"] = expert.gate_proj.weight
                     mapping[f"{base}.up_proj.weight"] = expert.up_proj.weight
@@ -343,7 +368,8 @@ class OffloadedGemma4Engine:
                 tensor = weights[name]
                 if tuple(tensor.shape) != tuple(param.shape):
                     raise ValueError(
-                        f"Shape mismatch injecting {name}: {tuple(tensor.shape)} vs {tuple(param.shape)}"
+                        f"Shape mismatch injecting {name}: "
+                        f"{tuple(tensor.shape)} vs {tuple(param.shape)}"
                     )
                 param.copy_(tensor.to(dtype=param.dtype))
         blk.layer_scalar.copy_(weights["layer_scalar"].to(blk.layer_scalar.dtype))
@@ -351,19 +377,21 @@ class OffloadedGemma4Engine:
             blk.moe.router.reset_counters()
         return blk
 
-    def _attach_trainable(self, blk: Gemma4Block, rec_idx: Optional[int], lora_rank: int) -> None:
-        if self.trainable is None or rec_idx is None:
+    def _attach_trainable(
+        self, blk: Gemma4Block, rec_idx: Optional[int], lora_rank: int
+    ) -> None:
+        state = self._trainable_state
+        if state is None or rec_idx is None:
             return
-        ts = self.trainable._ks_state
-        if rec_idx in ts.routers and blk.moe.router is not None:
-            blk.moe.router.router.weight = ts.routers[rec_idx]
+        if rec_idx in state.routers and blk.moe.router is not None:
+            blk.moe.router.router.weight = state.routers[rec_idx]
         if lora_rank > 0:
             for e, expert in enumerate(blk.moe.routed_experts):
-                if (rec_idx, e) in ts.lora_A:
-                    expert.lora_A = ts.lora_A[(rec_idx, e)]
-                    expert.lora_B = ts.lora_B[(rec_idx, e)]
+                if (rec_idx, e) in state.lora_A:
+                    expert.lora_A = state.lora_A[(rec_idx, e)]
+                    expert.lora_B = state.lora_B[(rec_idx, e)]
 
-    # -- PLE ----------------------------------------------------------------
+    # -- PLE / RoPE -----------------------------------------------------------------
     def _compute_ple(self, input_ids: Tensor, x_emb: Tensor) -> Tensor:
         spec = self.spec
         batch, seq_len = input_ids.shape
@@ -373,13 +401,11 @@ class OffloadedGemma4Engine:
         ple_ctx = self.per_layer_model_projection(x_emb)
         ple_ctx = ple_ctx * spec.per_layer_model_projection_scale
         ple_ctx = ple_ctx.view(batch, seq_len, spec.per_layer_num_layers, spec.per_layer_dim)
-        # per_layer_projection_norm: RMSNorm over the last dim (with scale).
         ple_ctx = ple_ctx.float()
-        rms = torch.sqrt(ple_ctx.pow(2).mean(-1, keepdim=True) + self.spec.rms_norm_eps)
+        rms = torch.sqrt(ple_ctx.pow(2).mean(-1, keepdim=True) + spec.rms_norm_eps)
         ple_ctx = (ple_ctx / rms * self.per_layer_projection_norm_weight.float()).to(x_emb.dtype)
         return (ple_ctx + ple_id) * spec.per_layer_input_scale
 
-    # -- RoPE ----------------------------------------------------------------
     def _cos_sin(self, layer_type: str, offset: int, seq_len: int) -> Tuple[Tensor, Tensor]:
         key = (layer_type, offset, seq_len)
         cached = self._cos_sin_cache.get(key)
@@ -392,11 +418,15 @@ class OffloadedGemma4Engine:
         theta = float(params["rope_theta"])
         if rope_type == "default":
             inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
-        else:
+        elif rope_type == "proportional":
             proportion = float(params.get("partial_rotary_factor", 1.0))
             rope_angles = int(proportion * head_dim // 2)
-            inv_rot = 1.0 / (theta ** (torch.arange(0, 2 * rope_angles, 2, dtype=torch.float32) / head_dim))
+            inv_rot = 1.0 / (
+                theta ** (torch.arange(0, 2 * rope_angles, 2, dtype=torch.float32) / head_dim)
+            )
             inv_freq = torch.cat([inv_rot, torch.zeros(head_dim // 2 - rope_angles)])
+        else:
+            raise ValueError(f"Unsupported Gemma-4 RoPE type: {rope_type}")
         positions = torch.arange(offset, offset + seq_len, dtype=torch.float32)
         freqs = torch.outer(positions, inv_freq)
         out = (freqs.cos().to(self.dtype), freqs.sin().to(self.dtype))
@@ -404,18 +434,66 @@ class OffloadedGemma4Engine:
             self._cos_sin_cache[key] = out
         return out
 
-    # -- forward ---------------------------------------------------------------
-    def _execution_order(self) -> List[Tuple[Gemma4BlockSpec, Optional[int]]]:
-        """(block, recurrent_index) pairs in execution order with iteration gates."""
-        order: List[Tuple[Gemma4BlockSpec, Optional[int]]] = []
+    # -- forward --------------------------------------------------------------------
+    def _plan(self) -> List[Tuple[Gemma4BlockSpec, Optional[int], int]]:
+        plan: List[Tuple[Gemma4BlockSpec, Optional[int], int]] = []
         rec_idx = 0
+        rec_blocks = [b for b in self.spec.blocks if b.section == "recurrent"]
         for block in self.spec.blocks:
-            if block.section == "recurrent":
-                order.append((block, rec_idx))
-                rec_idx += 1
-            else:
-                order.append((block, None))
-        return order
+            if block.section == "prefix":
+                plan.append((block, None, 0))
+        for iteration in range(self.config.num_recurrent_iterations):
+            for j, block in enumerate(rec_blocks):
+                plan.append((block, j, iteration))
+        for block in self.spec.blocks:
+            if block.section == "suffix":
+                plan.append((block, None, 0))
+        del rec_idx
+        return plan
+
+    def _run_one(
+        self,
+        x: Tensor,
+        block: Gemma4BlockSpec,
+        rec_idx: Optional[int],
+        iteration: int,
+        ple: Tensor,
+        shared_kv: Dict[str, Tuple[Tensor, Tensor]],
+        q_positions: Tensor,
+        position_offset: int,
+        seq_len: int,
+        attention_mask: Optional[Tensor],
+        kv_cache: Optional[List[Optional[Tuple[Tensor, Tensor]]]],
+        layer_idx: int,
+        use_cache: bool,
+        training: bool,
+    ) -> Tuple[Tensor, Tensor, Optional[Tensor]]:
+        weights = self._fetch_block_weights(block)
+        blk = self._materialise_block(block, weights)
+        self._attach_trainable(blk, rec_idx, int(self.spec.expert_lora_rank))
+        blk.train(training)
+
+        ple_slice = ple[:, :, block.source_layer, :]
+        cos, sin = self._cos_sin(block.layer_type, position_offset, seq_len)
+        attn_mask = build_gemma4_attention_mask(
+            self.spec, block.layer_type, q_positions,
+            position_offset + seq_len, attention_mask,
+        )
+        cache_slot = None if block.is_kv_shared else (kv_cache[layer_idx] if kv_cache is not None else None)
+
+        block_input = x
+        out, new_kv, router_logits, aux = blk(
+            x, ple_slice, cos, sin, attn_mask, cache_slot, shared_kv
+        )
+        if rec_idx is not None and self._trainable_state is not None:
+            gate = self._trainable_state.loop_gates[rec_idx][iteration]
+            if gate.dtype != out.dtype:
+                gate = gate.to(out.dtype)
+            out = block_input + gate * (out - block_input)
+        if use_cache and new_kv is not None and not block.is_kv_shared and kv_cache is not None:
+            kv_cache[layer_idx] = new_kv
+        del weights, blk
+        return out, aux, router_logits
 
     def forward(
         self,
@@ -432,9 +510,8 @@ class OffloadedGemma4Engine:
         spec = self.spec
         config = self.config
         batch, seq_len = input_ids.shape
-        lora_rank = int(spec.expert_lora_rank)
 
-        x = self.tok_emb(input_ids) * spec.embed_scale
+        x = self.tok_emb[input_ids] * spec.embed_scale
         ple = self._compute_ple(input_ids, x)
 
         q_positions = torch.arange(position_offset, position_offset + seq_len)
@@ -450,74 +527,32 @@ class OffloadedGemma4Engine:
         if kv_cache is None:
             kv_cache = [None] * num_effective
 
-        # Execution plan: prefix once, recurrent x iterations, suffix once.
-        plan: List[Tuple[Gemma4BlockSpec, Optional[int], int]] = []
-        for block in spec.blocks:
-            if block.section == "prefix":
-                plan.append((block, None, 0))
-        rec_blocks = [b for b in spec.blocks if b.section == "recurrent"]
-        for iteration in range(config.num_recurrent_iterations):
-            for j, block in enumerate(rec_blocks):
-                plan.append((block, j, iteration))
-        for block in spec.blocks:
-            if block.section == "suffix":
-                plan.append((block, None, 0))
-
         layer_idx = 0
+        use_checkpoint = training and torch.is_grad_enabled()
+        for block, rec_idx, iteration in self._plan():
+            if use_checkpoint:
+                def fn(x_in: Tensor, _b=block, _r=rec_idx, _it=iteration, _li=layer_idx):
+                    return self._run_one(
+                        x_in, _b, _r, _it, ple, shared_kv, q_positions,
+                        position_offset, seq_len, attention_mask, kv_cache,
+                        _li, use_cache, True,
+                    )
 
-        def run_block(block: Gemma4BlockSpec, rec_idx: Optional[int], iteration: int):
-            nonlocal x, layer_idx, aux_total
-            weights = self._fetch_block_weights(block)
-            blk = self._materialise_block(block, weights)
-            self._attach_trainable(blk, rec_idx, lora_rank)
-            if training:
-                blk.train()
+                out, aux, router_logits = torch.utils.checkpoint.checkpoint(
+                    fn, x, use_reentrant=False
+                )
             else:
-                blk.eval()
-
-            ple_slice = ple[:, :, block.source_layer, :]
-            cos, sin = self._cos_sin(block.layer_type, position_offset, seq_len)
-            attn_mask = build_gemma4_attention_mask(
-                spec, block.layer_type, q_positions, position_offset + seq_len, attention_mask
-            )
-            cache_slot = kv_cache[layer_idx]
-            if block.is_kv_shared:
-                cache_slot = None
-
-            block_input = x
-            out, new_kv, router_logits, aux = blk(
-                x, ple_slice, cos, sin, attn_mask, cache_slot, shared_kv
-            )
-            if rec_idx is not None and self.trainable is not None:
-                gate = self.trainable._ks_state.loop_gates[rec_idx][iteration]
-                out = block_input + gate * (out - block_input)
-            if use_cache and new_kv is not None and not block.is_kv_shared:
-                kv_cache[layer_idx] = new_kv
+                out, aux, router_logits = self._run_one(
+                    x, block, rec_idx, iteration, ple, shared_kv, q_positions,
+                    position_offset, seq_len, attention_mask, kv_cache,
+                    layer_idx, use_cache, training,
+                )
+            x = out
             if router_logits is not None:
                 router_logits_list.append(router_logits)
             if return_aux_loss:
-                aux_total = aux_total + aux.detach().float() if not training else aux_total + aux
-            x = out
+                aux_total = aux_total + (aux.detach().float() if not training else aux)
             layer_idx += 1
-            del weights, blk
-
-        for block, rec_idx, iteration in plan:
-            if training and torch.is_grad_enabled():
-                # Gradient checkpointing: the block (and its injected weights)
-                # are re-materialised deterministically during backward.
-                def _ckpt_fn(x_in: Tensor, _b=block, _r=rec_idx, _it=iteration):
-                    return run_block_capture(x_in, _b, _r, _it)
-
-                # run_block mutates `x` via nonlocal; for checkpointing we use
-                # a functional wrapper instead.
-                x, aux_total, router_logits_list = self._run_block_checkpointed(
-                    x, block, rec_idx, iteration, ple, shared_kv,
-                    q_positions, position_offset, seq_len, attention_mask,
-                    kv_cache, layer_idx, use_cache, training,
-                    aux_total, router_logits_list,
-                )
-            else:
-                run_block(block, rec_idx, iteration)
 
         # Final norm + tied head + softcap.
         x = x.float()
@@ -530,48 +565,7 @@ class OffloadedGemma4Engine:
             logits = torch.tanh(logits / cap) * cap
         return logits, aux_total, router_logits_list
 
-    def _run_block_checkpointed(
-        self, x, block, rec_idx, iteration, ple, shared_kv, q_positions,
-        position_offset, seq_len, attention_mask, kv_cache, layer_idx,
-        use_cache, training, aux_total, router_logits_list,
-    ):
-        spec = self.spec
-        config = self.config
-        lora_rank = int(spec.expert_lora_rank)
-
-        def fn(x_in: Tensor):
-            weights = self._fetch_block_weights(block)
-            blk = self._materialise_block(block, weights)
-            self._attach_trainable(blk, rec_idx, lora_rank)
-            blk.train()
-            ple_slice = ple[:, :, block.source_layer, :]
-            cos, sin = self._cos_sin(block.layer_type, position_offset, seq_len)
-            attn_mask = build_gemma4_attention_mask(
-                spec, block.layer_type, q_positions,
-                position_offset + seq_len, attention_mask,
-            )
-            cache_slot = kv_cache[layer_idx]
-            if block.is_kv_shared:
-                cache_slot = None
-            block_input = x_in
-            out, new_kv, router_logits, aux = blk(
-                x_in, ple_slice, cos, sin, attn_mask, cache_slot, shared_kv
-            )
-            if rec_idx is not None and self.trainable is not None:
-                gate = self.trainable._ks_state.loop_gates[rec_idx][iteration]
-                out = block_input + gate * (out - block_input)
-            if use_cache and new_kv is not None and not block.is_kv_shared:
-                kv_cache[layer_idx] = new_kv
-            del weights, blk
-            return out, aux, router_logits
-
-        out, aux, router_logits = torch.utils.checkpoint.checkpoint(
-            fn, x, use_reentrant=False
-        )
-        router_logits_list.append(router_logits)
-        return out, aux_total + aux, router_logits_list
-
-    # -- generation ------------------------------------------------------------
+    # -- generation -------------------------------------------------------------------
     @torch.inference_mode()
     def generate(
         self,
@@ -598,9 +592,7 @@ class OffloadedGemma4Engine:
             eos_ids = [int(e) for e in eos_token_id]
         else:
             eos_ids = [int(eos_token_id)]
-        eos_tensor = (
-            torch.tensor(eos_ids, dtype=torch.long) if eos_ids else None
-        )
+        eos_tensor = torch.tensor(eos_ids, dtype=torch.long) if eos_ids else None
 
         generated = input_ids
         next_input = input_ids
@@ -640,7 +632,7 @@ class OffloadedGemma4Engine:
             next_input = next_token
         return generated
 
-    # -- lifecycle ---------------------------------------------------------------
+    # -- lifecycle ------------------------------------------------------------------------
     def close(self) -> None:
         self.ple_embed.close()
         try:
