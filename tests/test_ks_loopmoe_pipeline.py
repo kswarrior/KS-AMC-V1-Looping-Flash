@@ -765,6 +765,16 @@ class AgentParsingTests(unittest.TestCase):
         self.assertFalse(raw["used_tool_call_tags"])
         self.assertTrue(raw["raw_json_fallback"])
 
+        trailing = parse_tool_calls(
+            '{"name": "get_weather", "arguments": {"city": "Paris"}}\n{"extra": 1}'
+        )
+        self.assertFalse(trailing["valid"])
+        self.assertEqual(trailing["tool_calls"], [])
+        self.assertIn(
+            "unexpected trailing content after raw JSON tool call",
+            trailing["errors"],
+        )
+
         tools = [
             {
                 "type": "function",
