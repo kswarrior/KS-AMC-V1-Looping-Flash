@@ -367,7 +367,7 @@
 
   <footer>
     <details class="agent-options" id="agent-options" hidden>
-      <summary>Agent options (Qwen checkpoints)</summary>
+      <summary>Agent options (chat-template checkpoints)</summary>
       <div class="agent-options-grid">
         <div>
           <label for="response-format">Response format</label>
@@ -422,6 +422,10 @@
     let serverMode = '';
     const history = [];
 
+    function supportsAgentChat(mode) {
+      return mode === 'qwen_chat' || mode === 'gemma4_chat';
+    }
+
     function setStatus(state, label) {
       statusDot.className = `status-dot ${state}`;
       statusDot.setAttribute('aria-label', label);
@@ -440,7 +444,7 @@
         if (data.status === 'ok') {
           setStatus('green', 'Connected');
           serverMode = data.mode || '';
-          agentOptions.hidden = serverMode !== 'qwen_chat';
+          agentOptions.hidden = !supportsAgentChat(serverMode);
         } else {
           setStatus('red', 'Disconnected');
           agentOptions.hidden = true;
@@ -492,7 +496,7 @@
 
     function buildRequestBody(text) {
       const requestBody = { message: text, history };
-      if (serverMode === 'qwen_chat' && !agentOptions.hidden) {
+      if (supportsAgentChat(serverMode) && !agentOptions.hidden) {
         requestBody.response_format = responseFormat.value;
         requestBody.max_tokens = Number(maxTokensInput.value) || 512;
         if (jsonSchemaInput.value.trim()) {
@@ -541,7 +545,7 @@
       }
     }
 
-    // Streaming path (Qwen-derived checkpoints) via Server-Sent Events.
+    // Streaming path (Qwen-derived / Gemma-4-derived chat checkpoints) via SSE.
     async function streamChat(requestBody, typingDiv) {
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
@@ -617,7 +621,7 @@
         return;
       }
 
-      const useStreaming = serverMode === 'qwen_chat';
+      const useStreaming = supportsAgentChat(serverMode);
 
       isGenerating = true;
       sendBtn.disabled = true;
