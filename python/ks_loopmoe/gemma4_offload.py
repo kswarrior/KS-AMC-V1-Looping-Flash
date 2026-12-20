@@ -191,11 +191,14 @@ class OffloadedGemma4Engine:
         seed: int = 42,
         trainable_state_path: Optional[str | Path] = None,
         overlay_dir: Optional[str | Path] = None,
+        cache_recurrent_blocks: bool = True,
     ):
         self.checkpoint_dir = Path(checkpoint_dir)
         self.dtype = dtype
         self.seed = int(seed)
         self.training = False
+        self.cache_recurrent_blocks = bool(cache_recurrent_blocks)
+        self._recurrent_block_cache: Dict[str, Gemma4Block] = {}
         self._io_lock = threading.Lock()
         self.weights_path = self.checkpoint_dir / "model.safetensors"
         if not self.weights_path.exists():
@@ -402,16 +405,21 @@ class OffloadedGemma4Engine:
             raise KeyError(f"Missing tensor in checkpoint: {key}")
         info = self.header[key]
         begin, end = info["data_offsets"]
-        length = end - begin
+        length = int(end - begin)
         if info["dtype"] not in self._RAW_DTYPE_MAP:
             raise ValueError(f"Unsupported dtype for direct read: {info['dtype']}")
         base_dtype, target_dtype = self._RAW_DTYPE_MAP[info["dtype"]]
+        buf = bytearray(length)
+        view = memoryview(buf)
+        offset = 0
         with self._io_lock:
             self._raw_fh.seek(self.data_start + begin)
-            raw = self._raw_fh.read(length)
-        if len(raw) != length:
-            raise IOError(f"Short read for tensor {key}")
-        flat = torch.frombuffer(bytearray(raw), dtype=base_dtype)
+            while offset < length:
+                chunk = self._raw_fh.readinto(view[offset:])
+                if not chunk:
+                    raise IOError(f"Short read for tensor {key}")
+                offset += chunk
+        flat = torch.frombuffer(buf, dtype=base_dtype)
         if base_dtype != target_dtype:
             flat = flat.view(target_dtype)
         return flat.view([int(s) for s in info["shape"]])
@@ -691,6 +699,27 @@ class OffloadedGemma4Engine:
             blk.moe.router.jitter_noise = 0.0
         return blk
 
+    def _get_cached_recurrent_block(
+        self, block: Gemma4BlockSpec, rec_idx: int
+    ) -> Gemma4Block:
+        """Lazily materialise and cache one recurrent block in RAM.
+
+        The full unique recurrent section is 7.0 GB (BF16) while the total
+        checkpoint is 19.3 GB; caching only these repeatedly executed blocks
+        keeps peak RSS well inside the 12 GB budget while removing most of
+        the per-call file reads (recurrent blocks execute twice per forward
+        and are re-fetched again by gradient-checkpoint backward).
+        """
+        cached = self._recurrent_block_cache.get(block.block_path)
+        if cached is not None:
+            return cached
+        weights = self._fetch_block_weights(block)
+        blk = self._materialise_block(block, weights)
+        self._attach_trainable(blk, rec_idx, int(self.spec.expert_lora_rank))
+        del weights
+        self._recurrent_block_cache[block.block_path] = blk
+        return blk
+
     def _attach_trainable(
         self, blk: Gemma4Block, rec_idx: Optional[int], lora_rank: int
     ) -> None:
@@ -791,10 +820,22 @@ class OffloadedGemma4Engine:
         use_cache: bool,
         training: bool,
     ) -> Tuple[Tensor, Tensor, Optional[Tensor], Optional[Tuple[Tensor, Tensor]]]:
-        weights = self._fetch_block_weights(block)
-        blk = self._materialise_block(block, weights)
-        self._attach_trainable(blk, rec_idx, int(self.spec.expert_lora_rank))
+        cached_block = None
+        if (
+            self.cache_recurrent_blocks
+            and block.section == "recurrent"
+            and rec_idx is not None
+        ):
+            blk = self._get_cached_recurrent_block(block, rec_idx)
+            cached_block = blk
+        else:
+            weights = self._fetch_block_weights(block)
+            blk = self._materialise_block(block, weights)
+            self._attach_trainable(blk, rec_idx, int(self.spec.expert_lora_rank))
+            del weights
         blk.train(training)
+        if blk.moe.router is not None:
+            blk.moe.router.reset_counters()
 
         ple_slice = ple[:, :, block.source_layer, :]
         cos, sin = self._cos_sin(block.layer_type, position_offset, seq_len)
@@ -813,7 +854,8 @@ class OffloadedGemma4Engine:
             if gate.dtype != out.dtype:
                 gate = gate.to(out.dtype)
             out = block_input + gate * (out - block_input)
-        del weights, blk
+        if cached_block is None:
+            del blk
         return out, aux, router_logits, new_kv
 
     def forward(
@@ -838,9 +880,6 @@ class OffloadedGemma4Engine:
         spec = self.spec
         config = self.config
         batch, seq_len = input_ids.shape
-
-        with torch.no_grad() if (training and not torch.is_grad_enabled()) else torch.enable_grad():
-            pass
 
         x = self.tok_emb[input_ids] * spec.embed_scale
         ple = self._compute_ple(input_ids, x)
@@ -1120,6 +1159,7 @@ class OffloadedGemma4Engine:
 
     # -- lifecycle ------------------------------------------------------------------------
     def close(self) -> None:
+        self._recurrent_block_cache.clear()
         self.ple_embed.close()
         try:
             self._raw_fh.close()
