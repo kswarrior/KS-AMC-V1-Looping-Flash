@@ -331,6 +331,17 @@ def unpack_batch(
     raise ValueError(f"Expected batch of 2 or 3 tensors, got {len(batch)}")
 
 
+def supervised_positions_and_labels(
+    target_ids: torch.Tensor,
+    label_mask: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor, int]:
+    """Return flattened supervised positions, shifted labels, and token count."""
+    mask = label_mask.to(device=target_ids.device, dtype=torch.bool).reshape(-1)
+    positions = torch.nonzero(mask, as_tuple=False).squeeze(1)
+    labels = target_ids.reshape(-1).index_select(0, positions)
+    return positions, labels, int(mask.sum().item())
+
+
 def masked_lm_loss(
     logits: torch.Tensor,
     target_ids: torch.Tensor,

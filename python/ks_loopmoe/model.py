@@ -683,6 +683,7 @@ class KSAMCV1Model(nn.Module):
         return_aux_loss: bool = True,
         return_router_logits: bool = False,
         position_offset: int = 0,
+        logits_positions: Optional[Tensor] = None,
     ) -> KSAMCV1Output:
         """
         Args:
@@ -693,6 +694,11 @@ class KSAMCV1Model(nn.Module):
             return_aux_loss: Whether to compute and return MoE aux loss
             return_router_logits: Whether to return router logits
             position_offset: Starting position (used with KV cache or learned positions)
+            logits_positions: Optional flattened token positions (or boolean
+              [batch, seq] mask) selecting which hidden states are projected to
+              logits.  When omitted, every position produces logits as before.
+              This avoids the large vocabulary projection on prompt positions
+              during masked assistant-token training/evaluation.
         """
         batch_size, seq_len = input_ids.shape
         
@@ -776,8 +782,19 @@ class KSAMCV1Model(nn.Module):
                 total_aux_loss = total_aux_loss + aux_loss
             layer_idx += 1
         
-        # Final norm and logits
+        # Final norm and logits.  Optionally project only selected flattened
+        # token positions (masked training/evaluation), preserving normal
+        # dense-logit behaviour when no positions are requested.
         x = self.final_norm(x)
+        if logits_positions is not None:
+            flat_x = x.reshape(-1, x.size(-1))
+            if logits_positions.dtype == torch.bool:
+                positions = logits_positions.reshape(-1).nonzero(as_tuple=False).squeeze(1)
+            else:
+                positions = logits_positions.reshape(-1).to(dtype=torch.long, device=x.device)
+            if positions.numel() > 0 and int(positions.max().item()) >= flat_x.shape[0]:
+                raise ValueError("logits_positions index exceeds flattened token count")
+            x = flat_x.index_select(0, positions)
         logits = self.lm_head(x)
         
         return KSAMCV1Output(
