@@ -889,6 +889,7 @@ def convert_gemma4_maq(
             "generated": len(stream_result["plan"]["generated"]),
             "excluded_source": len(stream_result["plan"]["excluded_source"]),
             "truncated_source": len(stream_result["plan"]["truncated_source"]),
+            "kv_sharing_unused_source": len(stream_result["plan"]["kv_sharing_unused_source"]),
             "mapped_source_count": stream_result["plan"]["mapped_source_count"],
         },
         "excluded_source_prefixes": list(EXCLUDED_PREFIXES),
