@@ -142,6 +142,19 @@ _DTYPE_BYTES = {
     "I16": 2, "U16": 2, "I8": 1, "U8": 1, "BOOL": 1,
 }
 
+_DTYPE_NAMES = {
+    "F64": "float64", "F32": "float32", "F16": "float16", "BF16": "bfloat16",
+    "I64": "int64", "U64": "uint64", "I32": "int32", "U32": "uint32",
+    "I16": "int16", "U16": "uint16", "I8": "int8", "U8": "uint8", "BOOL": "bool",
+}
+
+
+def _numel_from_shape(shape: List[int]) -> int:
+    n = 1
+    for dim in shape:
+        n *= int(dim)
+    return n
+
 
 def sha256_file_range(
     path: str | os.PathLike[str],
@@ -223,7 +236,7 @@ def build_integrity_manifest(
             tensor_hashes[key] = {
                 "sha256": _hash_tensor_entry(path, header, data_start, key, handle=f),
                 "shape": list(info["shape"]),
-                "dtype": info["dtype"],
+                "dtype": _DTYPE_NAMES.get(info["dtype"], info["dtype"]),
                 "numel": int(_numel_from_shape(info["shape"])),
                 "bytes": int(size),
             }
