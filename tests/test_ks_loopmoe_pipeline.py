@@ -769,7 +769,10 @@ class AgentParsingTests(unittest.TestCase):
             '{"name": "get_weather", "arguments": {"city": "Paris"}}\n{"extra": 1}'
         )
         self.assertFalse(trailing["valid"])
-        self.assertEqual(trailing["tool_calls"], [])
+        self.assertEqual(len(trailing["tool_calls"]), 1)
+        self.assertEqual(
+            trailing["tool_calls"][0]["function"]["name"], "get_weather"
+        )
         self.assertIn(
             "unexpected trailing content after raw JSON tool call",
             trailing["errors"],

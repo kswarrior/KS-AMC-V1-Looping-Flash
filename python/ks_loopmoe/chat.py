@@ -573,6 +573,15 @@ def parse_tool_calls(
                 raw_json_fallback = True
             elif trailing_error is not None:
                 errors.append(trailing_error)
+                # Expose the first well-formed object for callers/UIs, but the
+                # overall result remains invalid because of the trailing text.
+                if (
+                    not parse_errors
+                    and isinstance(value, dict)
+                    and isinstance(value.get("name"), str)
+                    and isinstance(value.get("arguments", {}), (dict, str))
+                ):
+                    blocks = [json.dumps(value)]
 
     for index, block in enumerate(blocks):
         block_text = block.strip()
