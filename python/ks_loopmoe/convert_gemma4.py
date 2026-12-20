@@ -338,11 +338,19 @@ def build_conversion_plan(
             generated[f"{path}.loop_gate"] = "ones (new recurrent iteration gate)"
 
     excluded = sorted(k for k in source_keys if k.startswith(EXCLUDED_PREFIXES))
+    num_layers = len(spec.layer_types)
+    truncated = sorted(
+        k
+        for k in source_keys
+        if _source_layer_index(k) is not None and _source_layer_index(k) >= num_layers
+    )
     mapped_source = set(identity.values()) | {k for k, _ in transform.values()}
     unmapped_source = sorted(
         k
         for k in source_keys
-        if k not in mapped_source and not k.startswith(EXCLUDED_PREFIXES)
+        if k not in mapped_source
+        and not k.startswith(EXCLUDED_PREFIXES)
+        and k not in set(truncated)
     )
     if unmapped_source:
         raise RuntimeError(f"Unhandled source tensors: {unmapped_source[:20]}")
@@ -352,10 +360,26 @@ def build_conversion_plan(
         "transform": transform,
         "generated": generated,
         "excluded_source": excluded,
+        "truncated_source": truncated,
         "mapped_source": sorted(mapped_source),
         "mapped_source_count": len(mapped_source),
         "target_count": len(identity) + len(transform) + len(generated),
     }
+
+
+def _source_layer_index(key: str) -> Optional[int]:
+    """Return the source layer index of a ``model.language_model.layers.N.*`` key."""
+    prefix = "model.language_model.layers."
+    if not key.startswith(prefix):
+        return None
+    rest = key[len(prefix):]
+    digits = ""
+    for ch in rest:
+        if ch.isdigit():
+            digits += ch
+        else:
+            break
+    return int(digits) if digits else None
 
 
 def _init_generated_tensor(
@@ -847,6 +871,7 @@ def convert_gemma4_maq(
             "transform": len(stream_result["plan"]["transform"]),
             "generated": len(stream_result["plan"]["generated"]),
             "excluded_source": len(stream_result["plan"]["excluded_source"]),
+            "truncated_source": len(stream_result["plan"]["truncated_source"]),
             "mapped_source_count": stream_result["plan"]["mapped_source_count"],
         },
         "excluded_source_prefixes": list(EXCLUDED_PREFIXES),
