@@ -395,7 +395,7 @@ class OffloadedGemma4Engine:
         ple_id = self.ple_embed.gather(input_ids.reshape(-1))
         ple_id = ple_id.view(batch, seq_len, spec.per_layer_num_layers, spec.per_layer_dim)
         ple_id = ple_id * spec.per_layer_embed_scale
-        ple_ctx = self.per_layer_model_projection(x_emb)
+        ple_ctx = F.linear(x_emb, self.per_layer_model_projection)
         ple_ctx = ple_ctx * spec.per_layer_model_projection_scale
         ple_ctx = ple_ctx.view(batch, seq_len, spec.per_layer_num_layers, spec.per_layer_dim)
         ple_ctx = ple_ctx.float()
