@@ -11,8 +11,11 @@ import importlib.util
 import json
 import sys
 import tempfile
+import threading
 import types
 import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -436,6 +439,121 @@ class Gemma4VerifyAndServerTests(unittest.TestCase):
                 self.assertIn("tokens_generated", events[-1])
                 engine.model.close()
         finally:
+            module.load_chat_tokenizer = original_loader
+
+    def test_webui_http_health_chat_stream_and_frontend_modes(self):
+        spec = importlib.util.spec_from_file_location(
+            "webtest_server_http_gemma4_test", ROOT / "webtest" / "server.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        self.assertIsNotNone(spec.loader)
+        spec.loader.exec_module(module)
+
+        class FakeTokenizer:
+            eos_token_id = 1
+            all_special_tokens: list[str] = []
+
+            def __len__(self):
+                return 512
+
+            def get_vocab_size(self):
+                return 512
+
+            def apply_chat_template(
+                self, messages, tokenize=False, add_generation_prompt=True, tools=None
+            ):
+                text = "\n".join(
+                    f"{m['role']}:{m['content']}" for m in messages
+                )
+                if tools:
+                    text += "\ntools=" + ",".join(
+                        t["function"]["name"] for t in tools
+                    )
+                return text + ("\nmodel:" if add_generation_prompt else "")
+
+            def encode(self, text, add_special_tokens=False):
+                return types.SimpleNamespace(ids=[2, 3, 4] * 4)
+
+            def decode(self, ids, skip_special_tokens=True):
+                return " ".join(str(int(i)) for i in ids)
+
+            def convert_tokens_to_ids(self, token):
+                return None
+
+            def convert_ids_to_tokens(self, idx):
+                return None
+
+        original_loader = module.load_chat_tokenizer
+        original_engine = module.ChatHandler.engine
+        module.load_chat_tokenizer = lambda path: FakeTokenizer()
+        httpd = None
+        engine = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                ckpt, _ = make_tiny_gemma4_checkpoint(Path(tmp))
+                engine = module.KSAMCEngine(str(ckpt), mode="auto", overlay_dir=None)
+                module.ChatHandler.engine = engine
+                httpd = ThreadingHTTPServer(("127.0.0.1", 0), module.ChatHandler)
+                httpd.daemon_threads = True
+                thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                thread.start()
+                base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+                with urllib.request.urlopen(base + "/health", timeout=30) as resp:
+                    health = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(health["status"], "ok")
+                self.assertEqual(health["mode"], "gemma4_chat")
+                self.assertEqual(health["model"], "KS AMC V1 Looping Flash")
+                self.assertEqual(health["ai_name"], "KS AMC Flash")
+                self.assertEqual(health["converted_from"], "test/synthetic")
+                self.assertEqual(health["overlay"], None)
+
+                body = json.dumps(
+                    {"message": "hello", "max_tokens": 2, "temperature": 0.0}
+                ).encode("utf-8")
+                req = urllib.request.Request(
+                    base + "/api/chat",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    chat = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(chat["mode"], "chat")
+                self.assertEqual(chat["model"], "KS AMC V1 Looping Flash")
+                self.assertGreaterEqual(chat["tokens_generated"], 1)
+                self.assertIsInstance(chat["response"], str)
+
+                req = urllib.request.Request(
+                    base + "/api/chat/stream",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+                    stream_text = resp.read().decode("utf-8")
+                events = []
+                for line in stream_text.splitlines():
+                    if line.startswith("data: "):
+                        events.append(json.loads(line[len("data: "):]))
+                self.assertTrue(events)
+                self.assertTrue(events[-1]["done"])
+                self.assertEqual(events[-1]["mode"], "chat")
+                self.assertGreaterEqual(events[-1]["tokens_generated"], 1)
+
+                with urllib.request.urlopen(base + "/", timeout=30) as resp:
+                    html = resp.read().decode("utf-8")
+                self.assertIn("gemma4_chat", html)
+                self.assertIn("supportsAgentChat", html)
+                self.assertIn("'gemma4_chat'", html)
+        finally:
+            if httpd is not None:
+                httpd.shutdown()
+                httpd.server_close()
+            if engine is not None:
+                engine.model.close()
+            module.ChatHandler.engine = original_engine
             module.load_chat_tokenizer = original_loader
 
 
