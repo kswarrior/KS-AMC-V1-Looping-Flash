@@ -311,9 +311,54 @@ def create_optimizer(
     )
 
 
+def unpack_batch(
+    batch: Tuple[torch.Tensor, ...],
+) -> Tuple[torch.Tensor, torch.Tensor, Optional[torch.Tensor]]:
+    """Unpack ``(input_ids, targets)`` or ``(input_ids, targets, mask)``.
+
+    The optional boolean mask marks target positions included in the language
+    modelling loss; masked-out (prompt) positions are ignored, while the MoE
+    auxiliary load-balancing loss still sees the whole forward pass.
+    """
+    if not isinstance(batch, (tuple, list)):
+        raise TypeError("Batch must be a tuple/list of tensors")
+    if len(batch) == 2:
+        input_ids, target_ids = batch
+        return input_ids, target_ids, None
+    if len(batch) == 3:
+        input_ids, target_ids, label_mask = batch
+        return input_ids, target_ids, label_mask
+    raise ValueError(f"Expected batch of 2 or 3 tensors, got {len(batch)}")
+
+
+def masked_lm_loss(
+    logits: torch.Tensor,
+    target_ids: torch.Tensor,
+    label_mask: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, int]:
+    """Token mean cross-entropy, optionally restricted to ``label_mask``."""
+    vocab = logits.size(-1)
+    if label_mask is None:
+        labels = target_ids.reshape(-1)
+        token_count = int(labels.numel())
+    else:
+        mask = label_mask.to(device=target_ids.device, dtype=torch.bool)
+        labels = target_ids.masked_fill(~mask, -100).reshape(-1)
+        token_count = int(mask.sum().item())
+    if token_count <= 0:
+        # Keep the graph connected so backward never sees a constant tensor.
+        return logits.sum() * 0.0, 0
+    loss = F.cross_entropy(
+        logits.reshape(-1, vocab),
+        labels,
+        ignore_index=-100,
+    )
+    return loss, token_count
+
+
 def train_step(
     model: KSAMCV1Model,
-    batch: Tuple[torch.Tensor, torch.Tensor],
+    batch: Tuple[torch.Tensor, ...],
     optimizer: torch.optim.Optimizer,
     scaler: Optional[GradScaler],
     config: TrainingConfig,
@@ -321,11 +366,13 @@ def train_step(
     device: torch.device,
     accumulation_step: int = 0,
 ) -> Dict[str, float]:
-    """Single training step."""
+    """Single training step (supports an optional assistant-token mask)."""
     
-    input_ids, target_ids = batch
+    input_ids, target_ids, label_mask = unpack_batch(batch)
     input_ids = input_ids.to(device, non_blocking=True)
     target_ids = target_ids.to(device, non_blocking=True)
+    if label_mask is not None:
+        label_mask = label_mask.to(device, non_blocking=True)
     
     # Mixed precision context
     dtype = torch.bfloat16 if config.mixed_precision == "bf16" else torch.float16
@@ -337,13 +384,11 @@ def train_step(
             return_router_logits=False,
         )
         
-        # Compute loss
-        logits = outputs.logits  # [batch, seq, vocab]
-        loss = F.cross_entropy(
-            logits.view(-1, logits.size(-1)),
-            target_ids.view(-1),
-            ignore_index=-1,
+        # Compute language-modelling loss on supervised tokens.
+        lm_loss, supervised_tokens = masked_lm_loss(
+            outputs.logits, target_ids, label_mask
         )
+        loss = lm_loss
         
         # Add aux loss
         if outputs.aux_loss is not None:
@@ -353,12 +398,18 @@ def train_step(
         loss = loss / config.gradient_accumulation_steps
     
     # Backward
+    if hasattr(model, "reset_router_counters"):
+        model.reset_router_counters()
     if scaler is not None:
         scaler.scale(loss).backward()
     else:
         loss.backward()
     
-    metrics = {"loss": loss.item() * config.gradient_accumulation_steps}
+    metrics = {
+        "loss": loss.item() * config.gradient_accumulation_steps,
+        "lm_loss": lm_loss.item() if lm_loss.numel() else 0.0,
+        "supervised_tokens": int(supervised_tokens),
+    }
     if outputs.aux_loss is not None:
         metrics["aux_loss"] = outputs.aux_loss.item()
     
@@ -371,6 +422,12 @@ def train_step(
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
         metrics["grad_norm"] = grad_norm.item()
         
+        # Learning-rate schedule is applied before the update.
+        lr = get_lr_schedule(step, config)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+        metrics["lr"] = lr
+        
         # Step
         if scaler is not None:
             scaler.step(optimizer)
@@ -379,12 +436,6 @@ def train_step(
             optimizer.step()
         
         optimizer.zero_grad(set_to_none=True)
-        
-        # LR schedule
-        lr = get_lr_schedule(step, config)
-        for group in optimizer.param_groups:
-            group["lr"] = lr
-        metrics["lr"] = lr
     
     return metrics
 
@@ -397,38 +448,45 @@ def evaluate(
     device: torch.device,
     max_steps: Optional[int] = None,
 ) -> Dict[str, float]:
-    """Evaluation loop."""
+    """Evaluation loop (supports an optional assistant-token mask)."""
     model.eval()
     
     total_loss = 0.0
     total_tokens = 0
+    total_supervised = 0
     total_aux_loss = 0.0
+    total_aux_weight = 0
     steps = 0
     
     dtype = torch.bfloat16 if config.mixed_precision == "bf16" else torch.float16
     
     for batch in val_loader:
-        input_ids, target_ids = batch
+        input_ids, target_ids, label_mask = unpack_batch(batch)
         input_ids = input_ids.to(device, non_blocking=True)
         target_ids = target_ids.to(device, non_blocking=True)
+        if label_mask is not None:
+            label_mask = label_mask.to(device, non_blocking=True)
         
         with autocast(device_type=device.type, dtype=dtype, enabled=config.mixed_precision != "fp32"):
             outputs: KSAMCV1Output = model(
                 input_ids,
                 return_aux_loss=True,
             )
-            
-            loss = F.cross_entropy(
-                outputs.logits.view(-1, outputs.logits.size(-1)),
-                target_ids.view(-1),
-                ignore_index=-1,
+            loss, supervised = masked_lm_loss(
+                outputs.logits, target_ids, label_mask
             )
-            
             if outputs.aux_loss is not None:
-                total_aux_loss += outputs.aux_loss.item() * input_ids.numel()
+                total_aux_loss += float(outputs.aux_loss.item()) * (
+                    supervised if label_mask is not None else input_ids.numel()
+                )
+            total_aux_weight += (
+                supervised if label_mask is not None else input_ids.numel()
+            )
         
-        total_loss += loss.item() * input_ids.numel()
-        total_tokens += input_ids.numel()
+        # Weight each batch by its number of supervised tokens.
+        total_loss += float(loss.item()) * supervised
+        total_tokens += supervised
+        total_supervised += supervised
         steps += 1
         
         if max_steps and steps >= max_steps:
@@ -437,13 +495,14 @@ def evaluate(
     model.train()
     
     avg_loss = total_loss / max(total_tokens, 1)
-    ppl = math.exp(min(avg_loss, 20))
-    avg_aux = total_aux_loss / max(total_tokens, 1)
+    ppl = math.exp(min(avg_loss, 20)) if total_tokens > 0 else float("inf")
+    avg_aux = total_aux_loss / max(total_aux_weight, 1)
     
     return {
         "val_loss": avg_loss,
         "val_ppl": ppl,
         "val_aux_loss": avg_aux,
+        "val_supervised_tokens": int(total_supervised),
     }
 
 
