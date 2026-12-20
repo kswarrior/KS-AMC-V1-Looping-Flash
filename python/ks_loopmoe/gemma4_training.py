@@ -286,9 +286,8 @@ def evaluate_windows(
             ids = window[:-1].unsqueeze(0)
             labels = window[1:].unsqueeze(0)
             logits, aux, _ = engine.forward(ids, training=False, return_aux_loss=True)
-            loss = F.cross_entropy(
-                logits[0].transpose(0, 1), labels[0], ignore_index=-100
-            )
+            # logits[0]: [T, vocab]; labels[0]: [T]
+            loss = F.cross_entropy(logits[0], labels[0], ignore_index=-100)
             total = loss + aux_loss_coef * aux.detach().float()
             losses.append(float(total.item()))
     if engine.trainable is not None and was_training:
@@ -367,7 +366,8 @@ def train_gemma4(
         engine.trainable.train()
         optimizer.zero_grad(set_to_none=True)
         logits, aux, router_logits = engine.forward(ids, training=True, return_aux_loss=True)
-        loss = F.cross_entropy(logits[0].transpose(0, 1), labels[0], ignore_index=-100)
+        # logits[0]: [T, vocab]; labels[0]: [T]
+        loss = F.cross_entropy(logits[0], labels[0], ignore_index=-100)
         total_loss = loss + aux_coef * aux
         total_loss.backward()
 
