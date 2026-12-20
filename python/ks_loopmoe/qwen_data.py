@@ -97,8 +97,15 @@ def _encode_chat(
     messages: Sequence[Dict[str, Any]],
     *,
     tools: Optional[Sequence[Dict[str, Any]]] = None,
-) -> Tuple[str, List[int], str, int]:
-    """Encode full chat text plus the generation-prompt prefix and its length."""
+) -> Dict[str, Any]:
+    """Render a chat example and identify the supervised assistant tokens.
+
+    The full chat text (without a generation prompt) is encoded once.  The
+    assistant generation prefix is rendered separately with
+    ``add_generation_prompt=True``; it must be an exact token prefix of the
+    full example, otherwise we record the exact common-prefix length and
+    report ``prompt_prefix_exact=False`` so audits stay truthful.
+    """
     text = format_chat_prompt(
         tokenizer,
         messages,
@@ -114,19 +121,27 @@ def _encode_chat(
         add_generation_prompt=True,
         system_prompt=None,
     )
-    prompt_ids = [int(x) for x in tokenizer.encode(prompt_text, add_special_tokens=False)]
-    if ids[: len(prompt_ids)] != prompt_ids:
-        # Tokenisation boundaries can differ by trailing newline handling in
-        # some fast tokenizers; fall back to the verified common prefix.
-        common = 0
+    prompt_ids = [
+        int(x) for x in tokenizer.encode(prompt_text, add_special_tokens=False)
+    ]
+    exact = bool(ids[: len(prompt_ids)] == prompt_ids)
+    prompt_tokens = len(prompt_ids)
+    if not exact:
+        prompt_tokens = 0
         for a, b in zip(ids, prompt_ids):
             if a != b:
                 break
-            common += 1
-        if common == 0:
+            prompt_tokens += 1
+        if prompt_tokens == 0:
             raise ValueError("Rendered assistant prompt is not a prefix of chat text")
-        prompt_ids = prompt_ids[:common]
-    return text, ids, prompt_text, len(prompt_ids)
+    return {
+        "text": text,
+        "token_ids": ids,
+        "prompt_text": prompt_text,
+        "prompt_tokens": int(prompt_tokens),
+        "prompt_prefix_exact": exact,
+        "response_text": str(messages[-1].get("content", "")),
+    }
 
 
 def _length_ok(ids: Sequence[int], min_tokens: int, max_tokens: int) -> bool:
@@ -174,7 +189,8 @@ def collect_codealpaca(
             {"role": "user", "content": user},
             {"role": "assistant", "content": output},
         ]
-        text, ids, prompt_text, prompt_tokens = _encode_chat(tokenizer, messages)
+        encoded = _encode_chat(tokenizer, messages)
+        ids = encoded["token_ids"]
         if not _length_ok(ids, min_tokens, max_tokens):
             stats["rejected_length"] += 1
             continue
@@ -182,11 +198,12 @@ def collect_codealpaca(
             "source": "CodeAlpaca-20k",
             "kind": "code_instruction",
             "row_index": int(idx),
-            "text": text,
+            "text": encoded["text"],
             "token_ids": ids,
-            "prompt_text": prompt_text,
+            "prompt_text": encoded["prompt_text"],
+            "prompt_tokens": encoded["prompt_tokens"],
+            "prompt_prefix_exact": encoded["prompt_prefix_exact"],
             "response_text": output,
-            "prompt_tokens": prompt_tokens,
             "prompt_chars": len(instruction) + len(extra_input),
             "response_chars": len(output),
         })
@@ -266,9 +283,8 @@ def collect_hermes_tools(
             {"role": "user", "content": user_value.strip()},
             {"role": "assistant", "content": assistant_value.strip()},
         ]
-        text, ids, prompt_text, prompt_tokens = _encode_chat(
-            tokenizer, messages, tools=tools
-        )
+        encoded = _encode_chat(tokenizer, messages, tools=tools)
+        ids = encoded["token_ids"]
         if not _length_ok(ids, min_tokens, max_tokens):
             stats["rejected_length"] += 1
             continue
@@ -276,11 +292,12 @@ def collect_hermes_tools(
             "source": "Hermes-function-calling-v1",
             "kind": "tool_call",
             "row_index": int(idx),
-            "text": text,
+            "text": encoded["text"],
             "token_ids": ids,
-            "prompt_text": prompt_text,
+            "prompt_text": encoded["prompt_text"],
+            "prompt_tokens": encoded["prompt_tokens"],
+            "prompt_prefix_exact": encoded["prompt_prefix_exact"],
             "response_text": assistant_value.strip(),
-            "prompt_tokens": prompt_tokens,
             "tools": tools,
             "tool_call_count": len(parsed["tool_calls"]),
             "prompt_chars": len(user_value),
@@ -367,7 +384,8 @@ def collect_hermes_json(
             {"role": "user", "content": user_value.strip()},
             {"role": "assistant", "content": target_json},
         ]
-        text, ids, prompt_text, prompt_tokens = _encode_chat(tokenizer, messages)
+        encoded = _encode_chat(tokenizer, messages)
+        ids = encoded["token_ids"]
         if not _length_ok(ids, min_tokens, max_tokens):
             stats["rejected_length"] += 1
             continue
@@ -375,11 +393,12 @@ def collect_hermes_json(
             "source": "Hermes-json-mode",
             "kind": "structured_json",
             "row_index": int(idx),
-            "text": text,
+            "text": encoded["text"],
             "token_ids": ids,
-            "prompt_text": prompt_text,
+            "prompt_text": encoded["prompt_text"],
+            "prompt_tokens": encoded["prompt_tokens"],
+            "prompt_prefix_exact": encoded["prompt_prefix_exact"],
             "response_text": target_json,
-            "prompt_tokens": prompt_tokens,
             "schema": schema,
             "prompt_chars": len(user_value),
             "response_chars": len(target_json),
