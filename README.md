@@ -507,30 +507,34 @@ full Qwen-scale training or broad benchmark improvement.
 
 ### Qwen-Derived Chat, JSON, and Tool Inference
 
+The current/fixed serving checkpoint is
+`checkpoints/ks_amc_flash_qwen_coder_agent_serving_v2` (the earlier
+`..._agent_serving` is the v1 attempt that lost general chat behavior).
+
 ```bash
 python scripts/infer_qwen_agent.py \
-  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving_v2 \
   --mode chat --prompt "Write a Python function add(a, b)." --threads 4
 
 python scripts/infer_qwen_agent.py \
-  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving_v2 \
   --mode json --prompt "Create a JSON object for Alice age 30." \
   --schema '{"type":"object","properties":{"name":{"type":"string"},"age":{"type":"integer"}},"required":["name","age"]}' \
   --threads 4
 
-python webtest/server.py --host 0.0.0.0 --port 8082 \
-  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+python webtest/server.py --host 0.0.0.0 --port 8080 \
+  --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving_v2 \
   --mode qwen --threads 4
 ```
 
 The WebUI automatically detects Qwen-derived checkpoints in `--mode auto`. Its
 `/api/chat` endpoint accepts optional `response_format: "json"` with
 `json_schema`, and optional `tools`; responses include real validation and tool
-parse details rather than pretending every output is valid. The exported
-checkpoint was exercised through `/health`, text chat, structured JSON, and
-tools endpoints; health reported step 120, the JSON endpoint returned valid
-data, and the tools endpoint returned the first call plus the honest trailing
-content error described above.
+parse details rather than pretending every output is valid. The v2 checkpoint
+was exercised through `/health`, text chat, structured JSON, and tools
+endpoints; health reported step 200, `"hi"` returned a normal greeting, the
+JSON endpoint returned valid data, and the tools endpoint returned the first
+call plus the honest trailing content error described above.
 
 ## Agent Skills, MCP Servers, and Identity Integrity
 
