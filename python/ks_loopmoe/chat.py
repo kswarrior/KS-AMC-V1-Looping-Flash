@@ -546,17 +546,33 @@ def parse_tool_calls(
                 blocks = [json.dumps(value)]
         else:
             # Some small models emit the bare {"name":..., "arguments":...}
-            # object without the XML wrapper.  Accept it as a tool call but
-            # report that XML tags were not used so callers can measure it.
-            value, parse_errors = extract_json_value(text or "")
+            # object without the XML wrapper.  Accept only a complete object
+            # with no trailing continuation, and report that XML tags were not
+            # used so callers can measure this fallback honestly.
+            stripped = (text or "").strip()
+            value, parse_errors = extract_json_value(stripped)
+            trailing_error = None
+            if not parse_errors and stripped.startswith("{"):
+                try:
+                    _, end = json.JSONDecoder().raw_decode(stripped)
+                    if stripped[end:].strip():
+                        trailing_error = (
+                            "unexpected trailing content after raw JSON tool call"
+                        )
+                except json.JSONDecodeError:
+                    trailing_error = "could not determine raw JSON tool-call boundary"
             if (
                 not parse_errors
+                and trailing_error is None
+                and stripped.startswith("{")
                 and isinstance(value, dict)
                 and isinstance(value.get("name"), str)
                 and isinstance(value.get("arguments", {}), (dict, str))
             ):
                 blocks = [json.dumps(value)]
                 raw_json_fallback = True
+            elif trailing_error is not None:
+                errors.append(trailing_error)
 
     for index, block in enumerate(blocks):
         block_text = block.strip()
