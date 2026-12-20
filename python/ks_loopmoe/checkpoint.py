@@ -439,6 +439,21 @@ def load_model_state_safetensors(
     }
 
 
+def build_model_for_config(config: KSAMCV1Config) -> torch.nn.Module:
+    """Build the model architecture selected by the config.
+
+    ``config.gemma4`` selects the Gemma-4-compatible LoopMoE architecture
+    (per-layer head dims, dual RoPE, sliding windows, KV sharing, per-layer
+    embeddings, logit softcapping); otherwise the original KS AMC V1 model is
+    used.
+    """
+    if getattr(config, "gemma4", None):
+        from .gemma4 import KSAMCGemma4LoopMoE
+
+        return KSAMCGemma4LoopMoE(config)
+    return KSAMCV1Model(config)
+
+
 def load_safetensors_model(
     checkpoint_path: str | os.PathLike[str],
     config: KSAMCV1Config,
@@ -456,7 +471,7 @@ def load_safetensors_model(
     # Build on meta so no random weight initialisation or full state_dict is
     # needed before loading.
     with torch.device("meta"):
-        model = KSAMCV1Model(config)
+        model = build_model_for_config(config)
     model = model.to_empty(device="cpu")
     if config.tie_word_embeddings:
         model.lm_head.weight = model.tok_emb.weight

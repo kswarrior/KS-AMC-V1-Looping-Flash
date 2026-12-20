@@ -280,38 +280,38 @@ class Gemma4RotaryEmbedding(nn.Module):
         self.max_seq_len = max_seq_len
         self.inv_freq: Dict[str, Tensor] = {}
         for layer_type, params in spec.rope_parameters.items():
-            head_dim = spec.head_dim_for_type(layer_type)
-            rope_type = str(params.get("rope_type", "default"))
-            theta = float(params["rope_theta"])
-            if rope_type == "default":
-                inv_freq = 1.0 / (
-                    theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim)
-                )
-            elif rope_type == "proportional":
-                proportion = float(params.get("partial_rotary_factor", 1.0))
-                rope_angles = int(proportion * head_dim // 2)
-                if rope_angles <= 0:
-                    raise ValueError("proportional RoPE with zero rotated angles")
-                inv_rot = 1.0 / (
-                    theta
-                    ** (torch.arange(0, 2 * rope_angles, 2, dtype=torch.float32) / head_dim)
-                )
-                nope_angles = head_dim // 2 - rope_angles
-                inv_freq = torch.cat(
-                    [inv_rot, torch.zeros(nope_angles, dtype=torch.float32)]
-                )
-            else:
-                raise ValueError(f"Unsupported Gemma-4 RoPE type: {rope_type}")
-            self.register_buffer(f"{layer_type}_inv_freq", inv_freq, persistent=False)
+            inv_freq = self._compute_inv_freq(layer_type, params)
             self.inv_freq[layer_type] = inv_freq
+            self.register_buffer(f"{layer_type}_inv_freq", inv_freq, persistent=False)
+
+    def _compute_inv_freq(self, layer_type: str, params: dict) -> Tensor:
+        spec = self.spec
+        head_dim = spec.head_dim_for_type(layer_type)
+        rope_type = str(params.get("rope_type", "default"))
+        theta = float(params["rope_theta"])
+        if rope_type == "default":
+            return 1.0 / (
+                theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim)
+            )
+        if rope_type == "proportional":
+            proportion = float(params.get("partial_rotary_factor", 1.0))
+            rope_angles = int(proportion * head_dim // 2)
+            if rope_angles <= 0:
+                raise ValueError("proportional RoPE with zero rotated angles")
+            inv_rot = 1.0 / (
+                theta
+                ** (torch.arange(0, 2 * rope_angles, 2, dtype=torch.float32) / head_dim)
+            )
+            nope_angles = head_dim // 2 - rope_angles
+            return torch.cat([inv_rot, torch.zeros(nope_angles, dtype=torch.float32)])
+        raise ValueError(f"Unsupported Gemma-4 RoPE type: {rope_type}")
 
     def reinitialize_buffers(self) -> None:
         """Recompute non-persistent inv_freq buffers (meta materialization)."""
-        for layer_type in list(self.spec.rope_parameters):
-            stored = getattr(self, f"{layer_type}_inv_freq")
-            fresh = self.inv_freq[layer_type].to(stored.device) if stored.device.type != "meta" else self.inv_freq[layer_type]
-            self.register_buffer(f"{layer_type}_inv_freq", fresh, persistent=False)
-            self.inv_freq[layer_type] = fresh
+        for layer_type, params in self.spec.rope_parameters.items():
+            inv_freq = self._compute_inv_freq(layer_type, params)
+            self.inv_freq[layer_type] = inv_freq
+            self.register_buffer(f"{layer_type}_inv_freq", inv_freq, persistent=False)
 
     def cos_sin(
         self, layer_type: str, offset: int, seq_len: int
