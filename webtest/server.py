@@ -348,6 +348,94 @@ class KSAMCEngine:
         }
 
     @torch.inference_mode()
+    def generate_stream(
+        self,
+        message,
+        history=None,
+        max_new_tokens=512,
+        temperature=0.2,
+        top_p=0.95,
+        response_format="text",
+        json_schema=None,
+        tools=None,
+    ):
+        """Stream a Qwen chat reply, yielding SSE-ready event dicts.
+
+        Intermediate events carry ``{"text": <decoded so far>, "done": False}``.
+        The final event (``done=True``) adds metadata plus mode-specific
+        post-processing: JSON validation results or parsed tool calls.
+        """
+        if not self.is_qwen_chat:
+            raise NotImplementedError(
+                "Streaming is only available for Qwen-derived chat checkpoints"
+            )
+        history_msgs = [dict(m) for m in (history or []) if isinstance(m, dict)]
+        normalized_tools = None
+        if tools:
+            normalized_tools = normalize_tool_definitions(tools)
+
+        if response_format == "json":
+            if not isinstance(json_schema, dict):
+                raise ValueError("response_format='json' requires a json_schema object")
+            schema_text = json.dumps(json_schema, ensure_ascii=False, separators=(",", ":"))
+            system = (
+                f"{DEFAULT_SYSTEM_PROMPT}\n\n"
+                "Return ONLY one valid JSON value (no Markdown fences or explanation) "
+                "that conforms to this JSON Schema:\n<json_schema>\n"
+                f"{schema_text}\n</json_schema>"
+            )
+            messages = normalize_messages(
+                history_msgs + [{"role": "user", "content": message}],
+                system_prompt=system,
+            )
+            stream_tools = None
+            mode = "structured_json"
+        elif normalized_tools:
+            messages = history_msgs + [{"role": "user", "content": message}]
+            stream_tools = normalized_tools
+            mode = "tools"
+        else:
+            messages = history_msgs + [{"role": "user", "content": message}]
+            stream_tools = None
+            mode = "chat"
+
+        for event in generate_chat_stream(
+            self.model,
+            self.chat_tokenizer,
+            messages,
+            tools=stream_tools,
+            system_prompt=None,
+            max_new_tokens=int(max_new_tokens),
+            temperature=float(temperature),
+            top_k=None,
+            top_p=float(top_p),
+            tokenizer_path=self.tokenizer_path,
+        ):
+            if event.get("done"):
+                text = event.get("text", "")
+                event["mode"] = mode
+                event["model"] = self.full_name
+                event["ai_name"] = self.ai_name
+                event["step"] = self.step
+                if response_format == "json":
+                    value, parse_errors = extract_json_value(text)
+                    schema_errors = (
+                        validate_json_schema(value, json_schema) if not parse_errors else []
+                    )
+                    all_errors = parse_errors + schema_errors
+                    event["json_valid"] = not all_errors
+                    event["json_data"] = value if not all_errors else None
+                    event["json_errors"] = all_errors
+                elif normalized_tools:
+                    parsed = parse_tool_calls(text, tools=normalized_tools)
+                    event["tool_calls"] = parsed["tool_calls"]
+                    event["tool_parse_valid"] = parsed["valid"]
+                    event["tool_errors"] = parsed["errors"]
+                    event["tool_used_tags"] = parsed["used_tool_call_tags"]
+                    event["tool_raw_json_fallback"] = parsed["raw_json_fallback"]
+            yield event
+
+    @torch.inference_mode()
     def generate(
         self,
         message,
@@ -487,6 +575,9 @@ class ChatHandler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        if self.path == "/api/chat/stream":
+            self._handle_chat_stream()
+            return
         if self.path != "/api/chat":
             self._send_json({"error": "Not found"}, 404)
             return
