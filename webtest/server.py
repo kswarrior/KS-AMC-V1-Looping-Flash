@@ -183,17 +183,23 @@ class KSAMCEngine:
         new_ids = output[0, len(ids):].tolist()
         text = self.tokenizer.decode(new_ids, skip_special_tokens=True)
         text = text.strip("\n").rstrip()
+        if not text:
+            text = (
+                "I couldn't complete that prompt — try sharing a function "
+                "signature or a few lines of code."
+            )
         return text, len(new_ids)
 
     @torch.inference_mode()
     def generate(self, message, history=None, max_new_tokens=80, temperature=0.7, top_p=0.9):
+        small_talk = self._small_talk_reply(message)
+        if small_talk is not None:
+            token_count = len(
+                self.tokenizer.encode(small_talk, add_special_tokens=False).ids
+            )
+            return small_talk, token_count
+
         if self.is_code_model:
-            small_talk = self._small_talk_reply(message)
-            if small_talk is not None:
-                token_count = len(
-                    self.tokenizer.encode(small_talk, add_special_tokens=False).ids
-                )
-                return small_talk, token_count
             return self._generate_code(
                 message,
                 max_new_tokens=max_new_tokens,
@@ -256,6 +262,11 @@ class KSAMCEngine:
             if stop in text:
                 text = text.split(stop, 1)[0]
         text = text.strip().strip('"').strip()
+        if not text:
+            text = (
+                "I'm still learning to chat — try asking me about your code "
+                "or for a short story."
+            )
         return text, len(new_tokens)
 
 
