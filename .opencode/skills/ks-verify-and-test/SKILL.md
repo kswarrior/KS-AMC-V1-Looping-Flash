@@ -34,8 +34,11 @@ change works, or when asked to run the project's tests/verification.
    ```
 
    The suite covers conversion mapping, safetensors round-trip/corruption,
-   gradient checkpointing, LoRA, dynamic INT8, GaLore, staged recovery, plus
-   skills/MCP config checks. Report real pass/fail counts.
+   gradient checkpointing, LoRA, masked assistant-token loss and selected
+   logits, differentiable router auxiliary gradients, real Qwen-derived data
+   provenance/chat-prefix checks, JSON/tool-call parsing, LoRA merge/export,
+   dynamic INT8, GaLore, staged recovery, plus skills/MCP config checks.
+   Report real pass/fail counts.
 4. Optional benchmark (isolated child processes):
 
    ```bash

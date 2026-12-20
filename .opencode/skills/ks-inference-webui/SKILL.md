@@ -39,6 +39,21 @@ inference, or launching/debugging the `webtest` WebUI server.
    Check `GET /health` and `POST /api/chat`. Default checkpoint remains
    `checkpoints/ks_amc_tinystories.pt` with root `tokenizer.json`.
 
+   For a Qwen-derived KS AMC checkpoint, pass its directory and optional
+   `--mode qwen` (or rely on `auto` detection). The official Qwen chat
+   tokenizer, KS AMC system prompt, structured-JSON validation, and
+   `<tool_call>` parsing are then available:
+
+   ```bash
+   python webtest/server.py --host 0.0.0.0 --port 8082 \
+     --checkpoint checkpoints/ks_amc_flash_qwen_coder_agent_serving \
+     --mode qwen --threads 4
+   ```
+
+   `/api/chat` accepts optional `response_format: "json"` with `json_schema`,
+   and optional `tools`; responses report `json_valid`/`json_errors` or
+   `tool_calls`/`tool_parse_valid`/`tool_errors` truthfully.
+
 4. CPU guidance: keep 4 threads; dynamic INT8 lowers RSS but may change greedy
    continuations compared with float32. Report measured values only.
 5. For quick generation through Python, use
