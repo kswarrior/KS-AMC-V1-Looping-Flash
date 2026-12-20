@@ -61,9 +61,7 @@ def main() -> int:
         num_recurrent_blocks=args.num_recurrent_blocks,
         num_suffix_blocks=args.num_suffix_blocks,
         num_recurrent_iterations=args.num_recurrent_iterations,
-        num_routed_experts_recurrent=args.num_routed_experts_recurent
-        if hasattr(args, "num_routed_experts_recurent")
-        else args.num_routed_experts_recurrent,
+        num_routed_experts_recurrent=args.num_routed_experts_recurrent,
         num_shared_experts=args.num_shared_experts,
         top_k=args.top_k,
         expert_lora_rank=args.expert_lora_rank,
