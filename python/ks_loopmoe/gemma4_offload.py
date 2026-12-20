@@ -392,7 +392,9 @@ class OffloadedGemma4Engine:
     def _compute_ple(self, input_ids: Tensor, x_emb: Tensor) -> Tensor:
         spec = self.spec
         batch, seq_len = input_ids.shape
-        ple_id = self.ple_embed.gather(input_ids.reshape(-1))
+        # The PLE table is stored BF16 in the checkpoint; rows are gathered
+        # from file and cast to the engine compute dtype.
+        ple_id = self.ple_embed.gather(input_ids.reshape(-1)).to(self.dtype)
         ple_id = ple_id.view(batch, seq_len, spec.per_layer_num_layers, spec.per_layer_dim)
         ple_id = ple_id * spec.per_layer_embed_scale
         ple_ctx = F.linear(x_emb, self.per_layer_model_projection)
