@@ -440,6 +440,9 @@ def build_qwen_agent_data(
     max_json: int = 240,
     min_tokens: int = 12,
     max_tokens: int = 128,
+    max_code_tokens: Optional[int] = None,
+    max_tool_tokens: int = 768,
+    max_json_tokens: int = 384,
     seed: int = 42,
     val_fraction: float = 0.1,
 ) -> Dict[str, Any]:
@@ -449,17 +452,20 @@ def build_qwen_agent_data(
     tools_path = path_for_dataset(root, HERMES_TOOLS_PATH)
     json_path = path_for_dataset(root, HERMES_JSON_PATH)
 
+    code_token_limit = int(max_code_tokens if max_code_tokens is not None else max_tokens)
     code, code_stats = collect_codealpaca(
         code_path, tokenizer, limit=max_code, seed=seed,
-        min_tokens=min_tokens, max_tokens=max_tokens,
+        min_tokens=min_tokens, max_tokens=code_token_limit,
     )
+    tool_min_tokens = min(min_tokens + 12, max_tool_tokens)
     tools, tools_stats = collect_hermes_tools(
         tools_path, tokenizer, limit=max_tools, seed=seed + 1,
-        min_tokens=min(min_tokens + 12, max_tokens), max_tokens=min(max_tokens + 64, 256),
+        min_tokens=tool_min_tokens, max_tokens=max_tool_tokens,
     )
+    json_min_tokens = min(min_tokens + 8, max_json_tokens)
     js, json_stats = collect_hermes_json(
         json_path, tokenizer, limit=max_json, seed=seed + 2,
-        min_tokens=min(min_tokens + 8, max_tokens), max_tokens=min(max_tokens + 64, 256),
+        min_tokens=json_min_tokens, max_tokens=max_json_tokens,
     )
     examples = code + tools + js
     if not examples:
@@ -487,9 +493,9 @@ def build_qwen_agent_data(
         "examples_by_source": source_counts(examples),
         "filters": {
             "min_tokens": int(min_tokens),
-            "max_tokens_code": int(max_tokens),
-            "max_tokens_tool": min(max_tokens + 64, 256),
-            "max_tokens_json": min(max_tokens + 64, 256),
+            "max_tokens_code": code_token_limit,
+            "max_tokens_tool": int(max_tool_tokens),
+            "max_tokens_json": int(max_json_tokens),
         },
         "split": {
             "seed": int(seed),
