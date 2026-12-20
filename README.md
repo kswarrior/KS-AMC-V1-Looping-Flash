@@ -419,9 +419,17 @@ Measured conversion checks from
 
 `python/ks_loopmoe/qwen_data.py` filters and hashes real public examples from:
 
-- `sahil2801/CodeAlpaca-20k`
+- `sahil2801/CodeAlpaca-20k` (code instructions)
 - `NousResearch/hermes-function-calling-v1` function-calling single-turn
 - `NousResearch/hermes-function-calling-v1` JSON-mode single-turn
+- `tatsu-lab/alpaca` (general natural-language instructions; a 1,800-row sample
+  fetched via the HuggingFace datasets-server, stored with its own SHA-256)
+
+**Why the general Alpaca data matters:** an earlier run fine-tuned only on
+code/tool/JSON data and the model forgot everyday chat — it answered `"hi"`
+with a hallucinated tool call. That is catastrophic forgetting. Mixing general
+conversational examples (≈38% of the balanced training set) keeps greeting and
+general instruction behavior intact while the code/JSON/tool skills are learned.
 
 The official Qwen tokenizer/chat template is reused unchanged. Assistant turns
 alone are supervised; prompts and document separators are masked out. Every
@@ -441,9 +449,10 @@ python scripts/train_qwen_agent_lora.py \
   --checkpoint checkpoints/ks_amc_flash_qwen_coder \
   --output-dir checkpoints/ks_amc_flash_qwen_coder_agent_train \
   --export-dir checkpoints/ks_amc_flash_qwen_coder_agent_serving \
-  --max-steps 120 --sequence-length 128 --batch-size 1 \
+  --max-steps 200 --sequence-length 128 --batch-size 1 \
   --learning-rate 2e-4 --lora-rank 8 --lora-alpha 16 \
-  --eval-steps 16 --save-every 30 --threads 4
+  --max-general 1500 --max-general-tokens 256 \
+  --eval-steps 16 --save-every 50 --threads 4
 ```
 
 ### Measured 120-Step CPU Training Run

@@ -52,6 +52,13 @@ converted checkpoints (`scripts/train_codeparrot_staged.py`).
    genuine `model_step_*.safetensors` / optimizer / state artifacts; the export
    directory is the clean LoRA-merged serving checkpoint.
 
+   **Always keep general conversational data in the mix** (`--max-general`,
+   backed by the real `tatsu-lab/alpaca` sample under `models/datasets`).
+   Fine-tuning only on code/tool/JSON causes catastrophic forgetting: a prior
+   run answered `"hi"` with a hallucinated tool call because no general chat
+   data was present. After training, verify greeting/chat behavior, not just
+   code/JSON/tool outputs.
+
 5. Recovery: training writes `model_step_XXXXXXXX.safetensors`,
    `optimizer_step_XXXXXXXX.safetensors`, `training_state_step_XXXXXXXX.json`,
    and atomic `latest.json`. On restart `auto_resume` uses `latest.json` when
