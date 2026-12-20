@@ -364,8 +364,15 @@ class TopKRouter(nn.Module):
 
         # Router logits (cast the input when the router weight lives in a
         # different dtype, e.g. fp32 trainable routers over bf16 activations).
-        weight_dtype = self.router.weight.dtype
-        router_input = x_flat if x_flat.dtype == weight_dtype else x_flat.to(weight_dtype)
+        # Quantized dynamic Linear modules expose .weight as a method; skip
+        # the cast for those (they accept float inputs directly).
+        weight = self.router.weight
+        if isinstance(weight, torch.Tensor):
+            router_input = (
+                x_flat if x_flat.dtype == weight.dtype else x_flat.to(weight.dtype)
+            )
+        else:
+            router_input = x_flat
         router_logits = self.router(router_input)  # [batch*seq, num_experts]
         
         # Add jitter noise during training for exploration
