@@ -116,10 +116,9 @@ class StreamingSafetensorsWriter:
                 "dtype": dtype,
                 "st_dtype": safetensors_dtype(dtype),
                 "numel": _numel(shape),
-                " nbytes": 0,
+                "nbytes": _numel(shape) * torch.empty(0, dtype=dtype).element_size(),
             }
         )
-        self._plan[-1]["nbytes"] = self._plan[-1]["numel"] * torch.empty(0, dtype=dtype).element_size()
 
     def seal(self, metadata: Optional[Dict[str, Any]] = None) -> None:
         if self._sealed:

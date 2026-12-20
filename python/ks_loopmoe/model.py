@@ -332,10 +332,12 @@ class Expert(nn.Module):
 class TopKRouter(nn.Module):
     """Top-K router with load balancing auxiliary loss."""
     
-    def __init__(self, config: KSAMCV1Config):
+    def __init__(self, config: KSAMCV1Config, num_experts: Optional[int] = None):
         super().__init__()
         self.config = config
-        self.num_experts = config.num_routed_experts
+        # ``num_experts`` allows per-block expert counts (e.g. Gemma-4-derived
+        # models that only attach routed experts to recurrent blocks).
+        self.num_experts = int(num_experts) if num_experts is not None else config.num_routed_experts
         self.top_k = config.top_k
         self.jitter_noise = config.router_jitter_noise
         
