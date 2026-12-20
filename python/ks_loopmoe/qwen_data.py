@@ -235,7 +235,7 @@ def collect_hermes_tools(
             stats["rejected_parse"] += 1
             continue
         parsed = parse_tool_calls(assistant_value, tools)
-        if not parsed["calls"] or parsed["errors"]:
+        if not parsed["tool_calls"] or parsed["errors"]:
             stats["rejected_no_valid_call"] += 1
             continue
         messages = [
@@ -254,7 +254,7 @@ def collect_hermes_tools(
             "text": text,
             "token_ids": ids,
             "tools": tools,
-            "tool_call_count": len(parsed["calls"]),
+            "tool_call_count": len(parsed["tool_calls"]),
             "prompt_chars": len(user_value),
             "response_chars": len(assistant_value),
         })
