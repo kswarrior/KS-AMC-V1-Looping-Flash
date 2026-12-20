@@ -77,8 +77,11 @@ KS-AMC-V1-Looping-Flash/
 │   └── pyproject.toml
 ├── scripts/
 │   ├── convert_codeparrot.py     # Download/convert/validate/save/infer CodeParrot
-│   ├── infer_codeparrot.py       # CPU inference (float32 or dynamic INT8)
+│   ├── convert_qwen_coder.py     # Convert/validate Qwen2.5-Coder checkpoint
+│   ├── infer_codeparrot.py       # CPU code inference (float32 or dynamic INT8)
+│   ├── infer_qwen_agent.py       # Qwen-derived chat / JSON / tool inference
 │   ├── train_codeparrot_staged.py # Frozen-pretrained staged training + recovery
+│   ├── train_qwen_agent_lora.py  # Real masked LoRA/router training + export
 │   └── evaluate_optimizations.py # Isolated CPU optimization/memory benchmarks
 ├── tests/
 │   └── test_ks_loopmoe_pipeline.py # unittest suite for the CPU pipeline
