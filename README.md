@@ -446,6 +446,49 @@ python scripts/train_qwen_agent_lora.py \
   --eval-steps 16 --save-every 30 --threads 4
 ```
 
+### Measured 120-Step CPU Training Run
+
+The command above produced these real artifacts:
+
+- `checkpoints/ks_amc_flash_qwen_coder_agent_train/`
+- `checkpoints/ks_amc_flash_qwen_coder_agent_serving/`
+
+Measured values from `training_report.json` and `verify_report.json`:
+
+| Measurement | Result |
+|-------------|--------|
+| Filtered examples | 2,352 total; 2,117 train / 235 validation |
+| Train / validation examples by source | 1,122 / 126 CodeAlpaca; 369 / 36 Hermes tools; 626 / 73 Hermes JSON |
+| Packed windows | 2,364 train (95,089 supervised tokens), 260 validation (9,973 supervised tokens) |
+| Exact chat-prefix checks | 2,117/2,117 train and 235/235 validation |
+| Trainable parameters | 10,561,560 (0.9329%); 240 LoRA modules, 24 routers, 24 residual scales |
+| Steps / wall time | 120 steps in 1,370.153 s; 4,779 supervised tokens seen |
+| Masked validation (first 16 windows, 497 supervised tokens) | loss 1.344731 → 0.964043; PPL 3.837153 → 2.622277 |
+| Parameter updates | 10,561,559 / 10,561,560 trainable elements changed; max abs delta 0.00791147 |
+| Router utilization on first validation window | mean max top-1 fraction 0.668457 → 0.550781; normalized entropy 0.980535 → 0.998122 |
+| Peak RSS | 9,700.5 MB training; 9,677.8 MB export; 9,377.0 MB verification |
+| Serving checkpoint | 1,121.649M parameters; 4,278.9 MB; SHA-256 `8ef409ee8460c2621c63e52066bcfcecce25a087303847179936d13e1af6aa78` |
+| Verification | 18/18 checks passed, including 410/410 tensor integrity hashes |
+| Unit tests | 22/22 passed (`python -m unittest discover -s tests -v`) |
+
+Fixed behavior probes (same prompts before and after training):
+
+- Structured JSON: before returned a fenced JSON object that parsed validly;
+  after returned bare valid `{"name":"Alice","age":30}`.
+- Code: before returned a verbose, fenced explanation/code continuation; after
+  returned `def add_two_numbers(a, b):\n    return a + b`.
+- Tools: the first `get_weather` call was correct, but the model continued with
+  extra non-call text. The strict parser therefore reports
+  `tool_parse_valid=false` with
+  `unexpected trailing content after raw JSON tool call`, while still exposing
+  the first parsed call for callers/UIs. This is a measured limitation, not a
+  silently accepted success.
+
+The run is deliberately small for the 4-core/12 GB CPU budget: it used about
+5% of the available supervised training tokens. It demonstrates real masked
+LoRA/router training, recovery checkpoints, and export; it is not a claim of
+full Qwen-scale training or broad benchmark improvement.
+
 ### Qwen-Derived Chat, JSON, and Tool Inference
 
 ```bash
@@ -467,7 +510,11 @@ python webtest/server.py --host 0.0.0.0 --port 8082 \
 The WebUI automatically detects Qwen-derived checkpoints in `--mode auto`. Its
 `/api/chat` endpoint accepts optional `response_format: "json"` with
 `json_schema`, and optional `tools`; responses include real validation and tool
-parse details rather than pretending every output is valid.
+parse details rather than pretending every output is valid. The exported
+checkpoint was exercised through `/health`, text chat, structured JSON, and
+tools endpoints; health reported step 120, the JSON endpoint returned valid
+data, and the tools endpoint returned the first call plus the honest trailing
+content error described above.
 
 ## Agent Skills, MCP Servers, and Identity Integrity
 
