@@ -34,7 +34,6 @@ import torch
 from torch.utils.data import DataLoader
 
 from ks_loopmoe.chat import (
-    DEFAULT_SYSTEM_PROMPT,
     generate_chat,
     generate_structured_json,
     generate_with_tools,
@@ -482,6 +481,7 @@ def main() -> int:
         training_summary,
         export_dir,
         base_metadata=base_metadata,
+        base_conversion_report=base_conversion_report,
         overwrite=args.overwrite_export,
     )
     print(
