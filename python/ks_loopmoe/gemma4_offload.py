@@ -428,10 +428,15 @@ class OffloadedGemma4Engine:
         return (ple_ctx + ple_id) * spec.per_layer_input_scale
 
     def _cos_sin(self, layer_type: str, offset: int, seq_len: int) -> Tuple[Tensor, Tensor]:
+        # Tensors created under torch.inference_mode() are "inference tensors"
+        # and cannot be saved for backward; never read or populate the cache
+        # from inference-mode forwards.
+        inference = torch.is_inference_mode_enabled()
         key = (layer_type, offset, seq_len)
-        cached = self._cos_sin_cache.get(key)
-        if cached is not None:
-            return cached
+        if not inference:
+            cached = self._cos_sin_cache.get(key)
+            if cached is not None:
+                return cached
         spec = self.spec
         head_dim = spec.head_dim_for_type(layer_type)
         params = spec.rope_parameters[layer_type]
@@ -453,7 +458,7 @@ class OffloadedGemma4Engine:
         # Keep cos/sin in fp32: apply_rotary_emb upcasts activations and
         # rotates in fp32, exactly like the reference-validated module path.
         out = (freqs.cos(), freqs.sin())
-        if len(self._cos_sin_cache) < 512:
+        if not inference and len(self._cos_sin_cache) < 512:
             self._cos_sin_cache[key] = out
         return out
 
