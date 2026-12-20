@@ -45,6 +45,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--num-source-layers", type=int, default=None,
                         help="Truncate the source stack (validation builds only)")
+    parser.add_argument("--num-kv-shared-layers", type=int, default=None,
+                        help="Override KV-shared layer count (auto-derived for truncated builds)")
     return parser.parse_args()
 
 
@@ -69,6 +71,7 @@ def main() -> int:
         seed=args.seed,
         threads=args.threads,
         num_source_layers=args.num_source_layers,
+        num_kv_shared_layers=args.num_kv_shared_layers,
     )
     print(json.dumps({"passed": report["passed"], "checkpoint": report["checkpoint"]}, indent=2))
     return 0 if report["passed"] else 1

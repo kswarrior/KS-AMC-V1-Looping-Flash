@@ -651,6 +651,7 @@ def convert_gemma4_maq(
     seed: int = 42,
     threads: int = 4,
     num_source_layers: Optional[int] = None,
+    num_kv_shared_layers: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Convert Maq-1.0-4B-SWE (Gemma 4 E4B) into KS AMC V1 Looping Flash."""
     cpu_thread_info = configure_cpu_threads(threads if threads > 0 else 4)
@@ -686,6 +687,7 @@ def convert_gemma4_maq(
         expert_lora_rank=expert_lora_rank,
         max_sequence_length=max_sequence_length,
         num_source_layers=num_source_layers,
+        num_kv_shared_layers=num_kv_shared_layers,
     )
     spec = Gemma4Spec.from_config(config)
     print(
