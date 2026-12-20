@@ -167,19 +167,20 @@ class OffloadedGemma4Engine:
 
         self._st_handle = safe_open(str(self.weights_path), framework="pt", device="cpu")
 
-        lm = "model.language_model."
         # --- Resident tensors (small) ------------------------------------
-        self.tok_emb = self._load_tensor(lm + "embed_tokens.weight").to(dtype)
+        # Checkpoint tensors use KS AMC target naming (tok_emb.weight,
+        # {block_path}.*, ...), not the source HuggingFace naming.
+        self.tok_emb = self._load_tensor("tok_emb.weight").to(dtype)
         self.per_layer_model_projection = self._load_tensor(
-            lm + "per_layer_model_projection.weight"
+            "per_layer_model_projection.weight"
         ).to(dtype)
         self.per_layer_projection_norm_weight = self._load_tensor(
-            lm + "per_layer_projection_norm.weight"
+            "per_layer_projection_norm.weight"
         ).to(dtype)
-        self.final_norm_weight = self._load_tensor(lm + "norm.weight").to(dtype)
+        self.final_norm_weight = self._load_tensor("final_norm.weight").to(dtype)
         self.ple_embed = RowGatherEmbedding(
             self.weights_path,
-            lm + "embed_tokens_per_layer.weight",
+            "per_layer_tok_emb.weight",
             self.header,
             self.data_start,
         )
@@ -187,20 +188,20 @@ class OffloadedGemma4Engine:
         # Per-block resident small tensors (tiny; avoid re-fetching per exec).
         self.block_small: Dict[str, Dict[str, Tensor]] = {}
         for block in self.spec.blocks:
-            src = f"{lm}layers.{block.source_layer}."
+            path = block.block_path
             small = {
-                "input_layernorm.weight": self._load_tensor(src + "input_layernorm.weight").to(dtype),
-                "post_attention_layernorm.weight": self._load_tensor(src + "post_attention_layernorm.weight").to(dtype),
-                "pre_feedforward_layernorm.weight": self._load_tensor(src + "pre_feedforward_layernorm.weight").to(dtype),
-                "post_feedforward_layernorm.weight": self._load_tensor(src + "post_feedforward_layernorm.weight").to(dtype),
-                "attention.q_norm.weight": self._load_tensor(src + "self_attn.q_norm.weight").to(dtype),
-                "per_layer_input_gate.weight": self._load_tensor(src + "per_layer_input_gate.weight").to(dtype),
-                "per_layer_projection.weight": self._load_tensor(src + "per_layer_projection.weight").to(dtype),
-                "post_per_layer_input_norm.weight": self._load_tensor(src + "post_per_layer_input_norm.weight").to(dtype),
-                "layer_scalar": self._load_tensor(src + "layer_scalar").to(dtype),
+                "input_layernorm.weight": self._load_tensor(f"{path}.input_layernorm.weight").to(dtype),
+                "post_attention_layernorm.weight": self._load_tensor(f"{path}.post_attention_layernorm.weight").to(dtype),
+                "pre_feedforward_layernorm.weight": self._load_tensor(f"{path}.pre_feedforward_layernorm.weight").to(dtype),
+                "post_feedforward_layernorm.weight": self._load_tensor(f"{path}.post_feedforward_layernorm.weight").to(dtype),
+                "attention.q_norm.weight": self._load_tensor(f"{path}.attention.q_norm.weight").to(dtype),
+                "per_layer_input_gate.weight": self._load_tensor(f"{path}.per_layer_input_gate.weight").to(dtype),
+                "per_layer_projection.weight": self._load_tensor(f"{path}.per_layer_projection.weight").to(dtype),
+                "post_per_layer_input_norm.weight": self._load_tensor(f"{path}.post_per_layer_input_norm.weight").to(dtype),
+                "layer_scalar": self._load_tensor(f"{path}.layer_scalar").to(dtype),
             }
             if not block.is_kv_shared:
-                small["attention.k_norm.weight"] = self._load_tensor(src + "self_attn.k_norm.weight").to(dtype)
+                small["attention.k_norm.weight"] = self._load_tensor(f"{path}.attention.k_norm.weight").to(dtype)
             self.block_small[block.block_path] = small
 
         self._cos_sin_cache: Dict[Tuple[str, int, int], Tuple[Tensor, Tensor]] = {}
@@ -259,14 +260,13 @@ class OffloadedGemma4Engine:
         state = self._trainable_state
         if state is None:
             return
-        lm = "model.language_model."
         rec_idx = 0
         with torch.no_grad():
             for block in spec.blocks:
                 if block.section != "recurrent":
                     continue
                 router_key = f"{block.block_path}.moe.router.router.weight"
-                if router_key in state.routers and router_key in self.source_keys:
+                if rec_idx in state.routers and router_key in self.source_keys:
                     ckpt_w = self._load_tensor(router_key)
                     state.routers[rec_idx].copy_(ckpt_w.to(state.routers[rec_idx].dtype))
                 gate_key = f"{block.block_path}.loop_gate"
@@ -274,7 +274,6 @@ class OffloadedGemma4Engine:
                     ckpt_g = self._load_tensor(gate_key)
                     state.loop_gates[rec_idx].copy_(ckpt_g.to(state.loop_gates[rec_idx].dtype))
                 rec_idx += 1
-        del lm
 
     def load_trainable_state(self, state: TrainableState) -> None:
         """Overwrite trainable components with values loaded from disk."""
@@ -309,22 +308,20 @@ class OffloadedGemma4Engine:
     # -- block materialisation ---------------------------------------------------
     def _fetch_block_weights(self, block: Gemma4BlockSpec) -> Dict[str, Tensor]:
         """Stream one block's frozen weights from the checkpoint."""
-        lm = "model.language_model."
-        src = f"{lm}layers.{block.source_layer}."
         path = block.block_path
         weights: Dict[str, Tensor] = dict(self.block_small[path])
-        weights["attention.q_proj.weight"] = self._load_tensor(src + "self_attn.q_proj.weight")
-        weights["attention.o_proj.weight"] = self._load_tensor(src + "self_attn.o_proj.weight")
+        weights["attention.q_proj.weight"] = self._load_tensor(f"{path}.attention.q_proj.weight")
+        weights["attention.o_proj.weight"] = self._load_tensor(f"{path}.attention.o_proj.weight")
         if not block.is_kv_shared:
-            weights["attention.k_proj.weight"] = self._load_tensor(src + "self_attn.k_proj.weight")
-            weights["attention.v_proj.weight"] = self._load_tensor(src + "self_attn.v_proj.weight")
+            weights["attention.k_proj.weight"] = self._load_tensor(f"{path}.attention.k_proj.weight")
+            weights["attention.v_proj.weight"] = self._load_tensor(f"{path}.attention.v_proj.weight")
         expert_kinds = [("shared_experts", j) for j in range(self.spec.num_shared_experts)]
         expert_kinds += [("routed_experts", j) for j in range(block.num_routed_experts)]
         for kind, j in expert_kinds:
             base = f"{path}.moe.{kind}.{j}"
-            weights[f"{base}.gate_proj.weight"] = self._load_tensor(src + "mlp.gate_proj.weight")
-            weights[f"{base}.up_proj.weight"] = self._load_tensor(src + "mlp.up_proj.weight")
-            weights[f"{base}.down_proj.weight"] = self._load_tensor(src + "mlp.down_proj.weight")
+            weights[f"{base}.gate_proj.weight"] = self._load_tensor(f"{base}.gate_proj.weight")
+            weights[f"{base}.up_proj.weight"] = self._load_tensor(f"{base}.up_proj.weight")
+            weights[f"{base}.down_proj.weight"] = self._load_tensor(f"{base}.down_proj.weight")
         return weights
 
     def _materialise_block(
