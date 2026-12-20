@@ -3,8 +3,10 @@
 Chat web server for the KS AMC V1 Looping Flash WebUI.
 
 Serves the chat UI and /api/chat using a KS AMC V1 checkpoint. Supports the
-tiny TinyStories chat model, the converted CodeParrot code model, and Qwen-derived
-KS AMC checkpoints with official chat-template, structured-JSON, and tool calls.
+tiny TinyStories chat model, the converted CodeParrot code model, Qwen-derived
+KS AMC checkpoints, and Gemma-4-derived KS AMC checkpoints served with the
+memory-bounded offloaded engine plus optional trained serving overlays.  Chat-
+template, structured-JSON, streaming, and native tool calls are supported.
 """
 
 import argparse
@@ -55,6 +57,34 @@ DEFAULT_CHECKPOINT = ROOT / "checkpoints" / "ks_amc_tinystories.pt"
 DEFAULT_TOKENIZER = ROOT / "tokenizer.json"
 
 
+def _peek_checkpoint_metadata(checkpoint_path: Path):
+    """Read safetensors header/config without loading any weight tensors."""
+    weight_path = None
+    if checkpoint_path.is_dir():
+        candidate = checkpoint_path / "model.safetensors"
+        if candidate.exists():
+            weight_path = candidate
+    elif checkpoint_path.suffix == ".safetensors" and checkpoint_path.exists():
+        weight_path = checkpoint_path
+    if weight_path is None:
+        return None, None, {}
+    try:
+        from ks_loopmoe.checkpoint import read_safetensors_metadata
+
+        metadata = read_safetensors_metadata(weight_path)
+    except Exception:
+        metadata = {}
+    config_dict = metadata.get("model_config") or metadata.get("config")
+    if config_dict is None:
+        config_path = weight_path.parent / "config.json"
+        if config_path.exists():
+            try:
+                config_dict = json.loads(config_path.read_text(encoding="utf-8"))
+            except Exception:
+                config_dict = None
+    return weight_path, config_dict, metadata
+
+
 class KSAMCEngine:
     """Loads a KS AMC V1 checkpoint and generates replies/code on CPU."""
 
@@ -65,9 +95,10 @@ class KSAMCEngine:
         int8=False,
         keep_lm_head_fp32=False,
         mode="auto",
+        overlay_dir=None,
     ):
-        if mode not in ("auto", "legacy", "qwen"):
-            raise ValueError("mode must be one of: auto, legacy, qwen")
+        if mode not in ("auto", "legacy", "qwen", "gemma4"):
+            raise ValueError("mode must be one of: auto, legacy, qwen, gemma4")
         checkpoint_path = Path(checkpoint_path or os.environ.get("KS_CHECKPOINT") or DEFAULT_CHECKPOINT)
         tokenizer_path = Path(tokenizer_path or os.environ.get("KS_TOKENIZER") or DEFAULT_TOKENIZER)
         if not checkpoint_path.exists():
@@ -76,7 +107,118 @@ class KSAMCEngine:
                 "Run python/train_tinystories.py first."
             )
 
+        weight_path, peek_config, peek_metadata = _peek_checkpoint_metadata(checkpoint_path)
+        detected_gemma4 = bool(
+            isinstance(peek_config, dict) and peek_config.get("gemma4")
+        )
+        if mode == "gemma4" and not detected_gemma4:
+            raise ValueError(
+                f"mode='gemma4' requested but checkpoint is not Gemma-4-derived: {checkpoint_path}"
+            )
+        if detected_gemma4 and mode not in ("auto", "gemma4"):
+            raise ValueError(
+                "Gemma-4-derived checkpoints must be served through the "
+                "memory-bounded offloaded engine (use mode='auto' or 'gemma4')"
+            )
+
+        if detected_gemma4:
+            if int8:
+                raise ValueError(
+                    "--int8 is not supported for offloaded Gemma-4 checkpoints"
+                )
+            from ks_loopmoe.gemma4_offload import OffloadedGemma4Engine
+
+            checkpoint_dir = weight_path.parent
+            if overlay_dir is None:
+                overlay_dir = os.environ.get("KS_OVERLAY_DIR") or None
+            resolved_overlay = Path(overlay_dir) if overlay_dir else None
+            engine = OffloadedGemma4Engine(
+                checkpoint_dir,
+                dtype=torch.bfloat16,
+                overlay_dir=resolved_overlay,
+            )
+            self.model = engine
+            self.config = engine.config
+            self.parameter_count = int(engine.parameter_count)
+            self.checkpoint_path = weight_path
+            self.checkpoint_dir = checkpoint_dir
+            self.checkpoint_format = "safetensors_offloaded_gemma4"
+            self.load_report = {
+                "loading": "offloaded_gemma4_streaming",
+                "tensors_loaded": len(engine.source_keys),
+                "cache_recurrent_blocks": bool(engine.cache_recurrent_blocks),
+            }
+            metadata = engine.metadata or peek_metadata
+            identity = metadata.get("identity") or {}
+            identity_path = checkpoint_dir / "identity.json"
+            if identity_path.exists():
+                try:
+                    identity_file = json.loads(
+                        identity_path.read_text(encoding="utf-8")
+                    )
+                    if not identity.get("full_name"):
+                        identity = identity_file
+                except Exception:
+                    pass
+            self.full_name = identity.get("full_name", "KS AMC V1 Looping Flash")
+            self.ai_name = identity.get("ai_name", "KS AMC Flash")
+            conversion = dict(engine.conversion or metadata.get("conversion") or {})
+            if not conversion.get("source_repo") and identity.get("converted_from"):
+                conversion["source_repo"] = identity["converted_from"]
+            self.conversion = conversion
+            training_meta = dict(engine.training_metadata or {})
+            state_meta = engine.trainable_state_meta or {}
+            if (
+                training_meta.get("final_step") is None
+                and state_meta.get("step") is not None
+            ):
+                training_meta["final_step"] = state_meta["step"]
+            self.training_metadata = training_meta
+            self.step = int(
+                training_meta.get("final_step")
+                or state_meta.get("step")
+                or metadata.get("step")
+                or 0
+            )
+            self.overlay_meta = engine.overlay_meta
+            self.overlay_dir = str(resolved_overlay) if resolved_overlay else None
+            self.lora_rank = int(engine.lora_rank)
+            self.trainable_parameters = int(engine.trainable_state().total_params())
+            self.quantized_int8 = False
+            self.int8_report = None
+            if tokenizer_path == DEFAULT_TOKENIZER or not tokenizer_path.exists():
+                tokenizer_path = checkpoint_dir
+            self.chat_tokenizer = load_chat_tokenizer(str(tokenizer_path))
+            tok_path = Path(tokenizer_path)
+            self.tokenizer_path = str(tok_path.parent if tok_path.is_file() else tok_path)
+            self.tokenizer = None
+            self.eos_id = None
+            self.max_context = self.config.max_sequence_length
+            self.is_qwen_chat = False
+            self.is_gemma4_chat = True
+            self.is_code_model = False
+            self.mode = "gemma4_chat"
+            self.lock = threading.Lock()
+            vocab_size = len(self.chat_tokenizer)
+            print(
+                f"KS AMC model loaded (offloaded Gemma-4): {self.full_name} / "
+                f"{self.ai_name} | {self.parameter_count / 1e6:.2f}M params, "
+                f"step {self.step}, vocab {vocab_size}, "
+                f"context {self.max_context}, "
+                f"effective_depth {self.config.effective_depth}, "
+                f"format {self.checkpoint_format}, mode {self.mode}, "
+                f"lora_rank {self.lora_rank}, trainable {self.trainable_parameters}"
+                + (f", overlay {resolved_overlay}" if resolved_overlay else ""),
+                flush=True,
+            )
+            return
+
         print(f"Loading KS AMC checkpoint: {checkpoint_path}", flush=True)
+        self.is_gemma4_chat = False
+        self.overlay_meta = None
+        self.overlay_dir = None
+        self.lora_rank = 0
+        self.trainable_parameters = 0
         self.model, self.config, ckpt = load_checkpoint(
             str(checkpoint_path), device="cpu"
         )
@@ -330,6 +472,7 @@ class KSAMCEngine:
                 "tool_errors": result["tool_errors"],
                 "tool_used_tags": result["tool_used_tags"],
                 "tool_raw_json_fallback": result["tool_raw_json_fallback"],
+                "tool_call_format": result.get("tool_call_format"),
                 "tool_results": result["tool_results"],
                 "prompt_tokens": result["prompt_tokens"],
                 "result": result,
@@ -347,7 +490,81 @@ class KSAMCEngine:
             "result": result,
         }
 
-    @torch.inference_mode()
+    def _generate_gemma4(
+        self,
+        message,
+        history=None,
+        max_new_tokens=96,
+        temperature=0.2,
+        top_p=0.95,
+        response_format="text",
+        json_schema=None,
+        tools=None,
+    ):
+        """Generate through the official Gemma-4 chat template and helpers."""
+        messages = [dict(item) for item in (history or []) if isinstance(item, dict)]
+        messages.append({"role": "user", "content": message})
+        common = {
+            "max_new_tokens": int(max_new_tokens),
+            "temperature": float(temperature),
+            "top_k": None,
+            "top_p": float(top_p),
+            "tokenizer_path": self.tokenizer_path,
+        }
+
+        if response_format == "json":
+            if not isinstance(json_schema, dict):
+                raise ValueError("response_format=json requires a json_schema object")
+            result = generate_structured_json(
+                self.model,
+                self.chat_tokenizer,
+                message,
+                json_schema,
+                history=messages[:-1],
+                **common,
+            )
+            return result["response"], int(result["tokens_generated"]), {
+                "mode": "structured_json",
+                "json_valid": result["valid"],
+                "json_data": result["data"],
+                "json_errors": result["errors"],
+                "prompt_tokens": result["prompt_tokens"],
+                "result": result,
+            }
+
+        if tools:
+            result = generate_with_tools(
+                self.model,
+                self.chat_tokenizer,
+                messages,
+                tools,
+                **common,
+            )
+            return result["response"], int(result["tokens_generated"]), {
+                "mode": "tools",
+                "tool_calls": result["tool_calls"],
+                "tool_parse_valid": result["tool_parse_valid"],
+                "tool_errors": result["tool_errors"],
+                "tool_used_tags": result["tool_used_tags"],
+                "tool_raw_json_fallback": result["tool_raw_json_fallback"],
+                "tool_call_format": result.get("tool_call_format"),
+                "tool_results": result["tool_results"],
+                "prompt_tokens": result["prompt_tokens"],
+                "result": result,
+            }
+
+        result = generate_chat(
+            self.model,
+            self.chat_tokenizer,
+            messages,
+            **common,
+        )
+        return result["response"], int(result["tokens_generated"]), {
+            "mode": "chat",
+            "prompt_tokens": result["prompt_tokens"],
+            "result": result,
+        }
+
     def generate_stream(
         self,
         message,
@@ -359,16 +576,44 @@ class KSAMCEngine:
         json_schema=None,
         tools=None,
     ):
-        """Stream a Qwen chat reply, yielding SSE-ready event dicts.
+        """Serialize streamed generation and yield SSE-ready event dicts."""
+        if not (self.is_qwen_chat or self.is_gemma4_chat):
+            raise NotImplementedError(
+                "Streaming is only available for chat-template checkpoints"
+            )
+        self.lock.acquire()
+        try:
+            yield from self._generate_stream_impl(
+                message,
+                history=history,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                response_format=response_format,
+                json_schema=json_schema,
+                tools=tools,
+            )
+        finally:
+            self.lock.release()
+
+    @torch.inference_mode()
+    def _generate_stream_impl(
+        self,
+        message,
+        history=None,
+        max_new_tokens=512,
+        temperature=0.2,
+        top_p=0.95,
+        response_format="text",
+        json_schema=None,
+        tools=None,
+    ):
+        """Stream a chat-template reply, yielding SSE-ready event dicts.
 
         Intermediate events carry ``{"text": <decoded so far>, "done": False}``.
         The final event (``done=True``) adds metadata plus mode-specific
         post-processing: JSON validation results or parsed tool calls.
         """
-        if not self.is_qwen_chat:
-            raise NotImplementedError(
-                "Streaming is only available for Qwen-derived chat checkpoints"
-            )
         history_msgs = [dict(m) for m in (history or []) if isinstance(m, dict)]
         normalized_tools = None
         if tools:
@@ -433,6 +678,7 @@ class KSAMCEngine:
                     event["tool_errors"] = parsed["errors"]
                     event["tool_used_tags"] = parsed["used_tool_call_tags"]
                     event["tool_raw_json_fallback"] = parsed["raw_json_fallback"]
+                    event["tool_call_format"] = parsed.get("tool_call_format")
             yield event
 
     @torch.inference_mode()
@@ -447,6 +693,18 @@ class KSAMCEngine:
         json_schema=None,
         tools=None,
     ):
+        if self.is_gemma4_chat:
+            with self.lock:
+                return self._generate_gemma4(
+                    message,
+                    history=history,
+                    max_new_tokens=max_new_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    response_format=response_format,
+                    json_schema=json_schema,
+                    tools=tools,
+                )
         if self.is_qwen_chat:
             return self._generate_qwen(
                 message,
@@ -568,6 +826,10 @@ class ChatHandler(SimpleHTTPRequestHandler):
                 "training": self.engine.training_metadata,
                 "checkpoint_format": self.engine.checkpoint_format,
                 "int8": self.engine.quantized_int8,
+                "lora_rank": getattr(self.engine, "lora_rank", 0),
+                "trainable_parameters": getattr(self.engine, "trainable_parameters", 0),
+                "overlay": getattr(self.engine, "overlay_meta", None),
+                "overlay_dir": getattr(self.engine, "overlay_dir", None),
             })
             return
         if self.path in ("/", "/index.html"):
@@ -610,7 +872,7 @@ class ChatHandler(SimpleHTTPRequestHandler):
             return
 
         default_tokens = 96 if self.engine.is_code_model else 80
-        if self.engine.is_qwen_chat:
+        if self.engine.is_qwen_chat or self.engine.is_gemma4_chat:
             default_tokens = 96
             default_temperature = 0.2
             default_top_p = 0.95
@@ -683,9 +945,9 @@ class ChatHandler(SimpleHTTPRequestHandler):
         if tools is not None and not isinstance(tools, list):
             self._send_json({"error": "tools must be a list"}, 400)
             return
-        if not self.engine.is_qwen_chat:
+        if not (self.engine.is_qwen_chat or self.engine.is_gemma4_chat):
             self._send_json(
-                {"error": "Streaming is only available for Qwen-derived chat checkpoints"},
+                {"error": "Streaming is only available for chat-template checkpoints"},
                 400,
             )
             return
@@ -751,10 +1013,15 @@ def main():
     )
     parser.add_argument("--tokenizer", default=None, help="Path to tokenizer.json or tokenizer directory")
     parser.add_argument(
+        "--overlay-dir",
+        default=None,
+        help="Optional trained serving overlay directory for Gemma-4 checkpoints",
+    )
+    parser.add_argument(
         "--mode",
-        choices=["auto", "legacy", "qwen"],
+        choices=["auto", "legacy", "qwen", "gemma4"],
         default="auto",
-        help="Generation mode; auto detects Qwen-derived chat checkpoints",
+        help="Generation mode; auto detects Qwen/Gemma-4 chat checkpoints",
     )
     parser.add_argument("--threads", type=int, default=4, help="CPU threads for inference")
     parser.add_argument("--int8", action="store_true", help="Dynamic INT8 quantize Linear layers")
@@ -773,6 +1040,7 @@ def main():
         int8=args.int8,
         keep_lm_head_fp32=args.keep_lm_head_fp32,
         mode=args.mode,
+        overlay_dir=args.overlay_dir,
     )
     ChatHandler.engine = engine
 
@@ -788,6 +1056,12 @@ def main():
         print("\nShutting down...", flush=True)
     finally:
         server.server_close()
+        close_fn = getattr(engine.model, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
