@@ -470,6 +470,38 @@ def _tool_function_spec(tool: Dict[str, Any]) -> Dict[str, Any]:
     return tool
 
 
+def normalize_tool_definitions(
+    tools: Optional[Sequence[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Normalise tool specs into OpenAI/Qwen ``type=function`` definitions."""
+    if not tools:
+        return []
+    normalized: List[Dict[str, Any]] = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            raise ValueError("Each tool definition must be a dict")
+        spec = _tool_function_spec(tool)
+        name = str(spec.get("name") or "").strip()
+        if not name:
+            raise ValueError(f"Tool definition missing name: {tool!r}")
+        parameters = spec.get("parameters")
+        if parameters is None:
+            parameters = spec.get("input_schema")
+        if parameters is None:
+            parameters = {"type": "object", "properties": {}}
+        normalized.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": str(spec.get("description") or ""),
+                    "parameters": parameters,
+                },
+            }
+        )
+    return normalized
+
+
 def format_tool_call(name: str, arguments: Dict[str, Any]) -> str:
     payload = json.dumps(
         {"name": name, "arguments": arguments},
@@ -580,11 +612,12 @@ def generate_with_tools(
     tokenizer_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Generate a reply with tool definitions; parse and optionally execute calls."""
+    normalized_tools = normalize_tool_definitions(tools)
     result = generate_chat(
         model,
         tokenizer,
         messages,
-        tools=tools,
+        tools=normalized_tools,
         system_prompt=system_prompt,
         max_new_tokens=max_new_tokens,
         temperature=temperature,
@@ -592,7 +625,7 @@ def generate_with_tools(
         top_p=top_p,
         tokenizer_path=tokenizer_path,
     )
-    parsed = parse_tool_calls(result["response"], tools=tools)
+    parsed = parse_tool_calls(result["response"], tools=normalized_tools)
     tool_results: List[Dict[str, Any]] = []
     if tool_executor is not None:
         for call in parsed["tool_calls"]:
@@ -609,6 +642,7 @@ def generate_with_tools(
                 )
     return {
         **result,
+        "tools": normalized_tools,
         "tool_calls": parsed["tool_calls"],
         "tool_parse_valid": parsed["valid"],
         "tool_errors": parsed["errors"],
