@@ -512,6 +512,7 @@ def main() -> int:
         flush=True,
     )
     training_summary["export"] = export_report
+    training_summary["memory_after_export"] = memory_snapshot()
     _write_json(output_dir / "training_report.json", training_summary)
     return 0
 

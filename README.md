@@ -597,7 +597,9 @@ torchrun --nproc_per_node=8 --nnodes=2 --node_rank=0 \
 from ks_loopmoe.eval import comprehensive_eval, evaluate_perplexity
 
 results = comprehensive_eval(model, tokenizer, "./data", config)
-# Includes: perplexity, generation samples, code benchmarks
+# Includes measured perplexity and generation samples. HumanEval/MBPP/code
+# benchmark helpers intentionally raise NotImplementedError instead of
+# returning fabricated placeholder scores.
 ```
 
 ## Configurations
