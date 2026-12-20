@@ -616,7 +616,7 @@ def validate_tokenizer(
     source_vocab = source_auto.get_vocab()
     saved_vocab = saved_tok.get_vocab()
     vocabs_equal = source_vocab == saved_vocab
-    source_tokenizer_vocab = int(source_auto.get_vocab_size())
+    source_tokenizer_vocab = int(len(source_vocab))
     saved_tokenizer_vocab = int(saved_tok.get_vocab_size())
     config_vocab_size = int(vocab_size)
 
