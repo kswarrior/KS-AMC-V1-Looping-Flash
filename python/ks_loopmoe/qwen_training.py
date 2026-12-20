@@ -188,10 +188,10 @@ def router_utilization(
     }
 
 
-def _copy_sidecar_files(base_checkpoint: Path, export_dir: Path) -> Dict[str, Any]:
+def _copy_sidecar_files(base_checkpoint_dir: Path, export_dir: Path) -> Dict[str, Any]:
     copied = {}
     for name in TOKENIZER_COPY_FILES:
-        source = base_checkpoint.parent / name
+        source = base_checkpoint_dir / name
         if not source.exists():
             continue
         target = export_dir / name
@@ -229,8 +229,19 @@ def export_trained_serving_checkpoint(
     base_conversion_report: Optional[Dict[str, Any]] = None,
     overwrite: bool = False,
 ) -> Dict[str, Any]:
-    """Merge LoRA, unwrap adapters, and write a clean verified serving checkpoint."""
+    """Merge LoRA, unwrap adapters, and write a clean verified serving checkpoint.
+
+    ``base_checkpoint`` may be a checkpoint directory or its ``model.safetensors``
+    file; tokenizer/metadata sidecars are resolved from the directory.
+    """
     base_checkpoint = Path(base_checkpoint)
+    base_checkpoint_dir = (
+        base_checkpoint if base_checkpoint.is_dir() else base_checkpoint.parent
+    )
+    base_checkpoint_file = (
+        base_checkpoint if base_checkpoint.suffix == ".safetensors"
+        else base_checkpoint_dir / "model.safetensors"
+    )
     export_dir = Path(export_dir)
     checkpoint_path = export_dir / "model.safetensors"
     if checkpoint_path.exists() and not overwrite:
@@ -240,7 +251,7 @@ def export_trained_serving_checkpoint(
     export_dir.mkdir(parents=True, exist_ok=True)
     base_metadata = dict(base_metadata or {})
     base_conversion_report = base_conversion_report or _load_json(
-        base_checkpoint.parent / "conversion_report.json"
+        base_checkpoint_dir / "conversion_report.json"
     ) or {}
 
     model.eval()

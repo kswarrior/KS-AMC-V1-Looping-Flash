@@ -231,8 +231,11 @@ def main() -> int:
     output_dir = Path(args.output_dir)
     export_dir = Path(args.export_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    base_checkpoint_dir = (
+        base_checkpoint if base_checkpoint.is_dir() else base_checkpoint.parent
+    )
     base_conversion_report = (
-        _load_json(base_checkpoint.parent / "conversion_report.json") or {}
+        _load_json(base_checkpoint_dir / "conversion_report.json") or {}
     )
 
     print(f"Loading converted checkpoint: {base_checkpoint}", flush=True)
@@ -479,7 +482,7 @@ def main() -> int:
     export_report = export_trained_serving_checkpoint(
         model,
         config,
-        base_checkpoint,
+        base_checkpoint_dir,
         training_summary,
         export_dir,
         base_metadata=base_metadata,
