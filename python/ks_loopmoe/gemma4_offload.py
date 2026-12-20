@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,7 +37,11 @@ import torch.nn.functional as F
 import torch.utils.checkpoint
 from torch import Tensor
 
-from .checkpoint import read_safetensors_metadata
+from .checkpoint import (
+    compute_file_sha256,
+    read_safetensors_metadata,
+    unpack_state_from_safetensors,
+)
 from .config import KSAMCV1Config
 from .gemma4 import (
     Gemma4Block,
@@ -54,7 +59,14 @@ class RowGatherEmbedding:
     are read (the OS page cache makes repeated small reads cheap).
     """
 
-    def __init__(self, path: Path, key: str, header: Dict[str, Any], data_start: int):
+    def __init__(
+        self,
+        path: Path,
+        key: str,
+        header: Dict[str, Any],
+        data_start: int,
+        lock: Optional[threading.Lock] = None,
+    ):
         info = header[key]
         if info["dtype"] != "BF16":
             raise ValueError("RowGatherEmbedding supports BF16 tables only")
@@ -64,6 +76,7 @@ class RowGatherEmbedding:
         self.row_bytes = self.width * 2
         self.begin = data_start + info["data_offsets"][0]
         self._fh = open(self.path, "rb", buffering=0)
+        self._lock = lock
 
     def gather(self, ids: Tensor) -> Tensor:
         """Return ``[len(ids), width]`` BF16 rows for the given flat ids."""
@@ -75,8 +88,17 @@ class RowGatherEmbedding:
         raw = bytearray(len(ids_list) * self.row_bytes)
         view = memoryview(raw)
         for i, tok_id in enumerate(ids_list):
-            self._fh.seek(self.begin + tok_id * self.row_bytes)
-            chunk = self._fh.readinto(view[i * self.row_bytes : (i + 1) * self.row_bytes])
+            if self._lock is not None:
+                with self._lock:
+                    self._fh.seek(self.begin + tok_id * self.row_bytes)
+                    chunk = self._fh.readinto(
+                        view[i * self.row_bytes : (i + 1) * self.row_bytes]
+                    )
+            else:
+                self._fh.seek(self.begin + tok_id * self.row_bytes)
+                chunk = self._fh.readinto(
+                    view[i * self.row_bytes : (i + 1) * self.row_bytes]
+                )
             if chunk != self.row_bytes:
                 raise IOError(f"Short read gathering row {tok_id}")
         out = torch.frombuffer(raw, dtype=torch.uint16)
@@ -125,6 +147,35 @@ class TrainableState:
             lora_A={k: v.detach().clone() for k, v in self.lora_A.items()},
             lora_B={k: v.detach().clone() for k, v in self.lora_B.items()},
         )
+
+    @classmethod
+    def from_payload(cls, payload: Dict[str, Tensor]) -> "TrainableState":
+        """Build a state from ``named_tensors()`` keys (training state payload)."""
+        state = cls()
+        for name, tensor in payload.items():
+            if not isinstance(tensor, Tensor):
+                raise ValueError(f"Trainable tensor {name!r} is not a tensor")
+            if name.startswith("routers."):
+                state.routers[int(name.split(".")[1])] = nn.Parameter(
+                    tensor.detach().clone().float()
+                )
+            elif name.startswith("loop_gates."):
+                state.loop_gates[int(name.split(".")[1])] = nn.Parameter(
+                    tensor.detach().clone().float()
+                )
+            elif name.startswith("lora_A."):
+                _, block_idx, expert_idx = name.split(".")
+                state.lora_A[(int(block_idx), int(expert_idx))] = nn.Parameter(
+                    tensor.detach().clone().float()
+                )
+            elif name.startswith("lora_B."):
+                _, block_idx, expert_idx = name.split(".")
+                state.lora_B[(int(block_idx), int(expert_idx))] = nn.Parameter(
+                    tensor.detach().clone().float()
+                )
+            else:
+                raise ValueError(f"Unexpected trainable tensor name: {name!r}")
+        return state
 
 
 class OffloadedGemma4Engine:
