@@ -404,8 +404,10 @@ class Gemma4Attention(nn.Module):
             k = k.transpose(1, 2)
             v = v.transpose(1, 2)
             if kv_cache is not None:
-                k = torch.cat([kv_cache[0], k], dim=1)
-                v = torch.cat([kv_cache[1], v], dim=1)
+                # K/V are in [B, heads, seq, head_dim] layout: the sequence
+                # axis is dim=2.
+                k = torch.cat([kv_cache[0], k], dim=2)
+                v = torch.cat([kv_cache[1], v], dim=2)
             new_cache = (k, v)
             if block.is_kv_provider:
                 # Publish full-length K/V for the KV-shared layers of this type.
