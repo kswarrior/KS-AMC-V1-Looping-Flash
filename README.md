@@ -344,8 +344,9 @@ python -m unittest discover -s tests -v
 The suite covers synthetic GPT-2→LoopMoE conversion mapping, safetensors
 round-trip/tied-alias/integrity corruption detection, nested optimizer state
 packing, exact gradient checkpointing, LoRA identity/frozen-base updates,
-dynamic INT8, GaLore state reduction, staged checkpoint fallback/recovery, and
-(generated) code continuation using the converted checkpoint when present.
+dynamic INT8, GaLore state reduction, staged checkpoint fallback/recovery,
+(generated) code continuation using the converted checkpoint when present, and
+skills/MCP configuration plus identity/provenance audit checks.
 
 The converter writes `model.safetensors`, `checkpoint_meta.json`,
 `integrity.json`, `tokenizer.json`, `tokenizer_config.json`, byte-identical
