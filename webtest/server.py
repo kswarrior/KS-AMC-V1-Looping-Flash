@@ -653,6 +653,80 @@ class ChatHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self._send_json({"error": f"Generation failed: {e}"}, 500)
 
+    def _handle_chat_stream(self):
+        """Server-Sent Events streaming chat for Qwen-derived checkpoints."""
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length).decode("utf-8")
+            data = json.loads(body)
+        except Exception:
+            self._send_json({"error": "Invalid JSON body"}, 400)
+            return
+
+        message = str(data.get("message", "")).strip()
+        if not message:
+            self._send_json({"error": "Empty message"}, 400)
+            return
+
+        history = data.get("history", [])
+        response_format = str(data.get("response_format", "text")).lower()
+        json_schema = data.get("json_schema")
+        tools = data.get("tools")
+        if response_format not in ("text", "json"):
+            self._send_json({"error": "response_format must be 'text' or 'json'"}, 400)
+            return
+        if response_format == "json" and not isinstance(json_schema, dict):
+            self._send_json(
+                {"error": "response_format='json' requires json_schema object"}, 400
+            )
+            return
+        if tools is not None and not isinstance(tools, list):
+            self._send_json({"error": "tools must be a list"}, 400)
+            return
+        if not self.engine.is_qwen_chat:
+            self._send_json(
+                {"error": "Streaming is only available for Qwen-derived chat checkpoints"},
+                400,
+            )
+            return
+
+        max_tokens = data.get("max_tokens", 96)
+        temperature = data.get("temperature", 0.2)
+        top_p = data.get("top_p", 0.95)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
+        try:
+            for event in self.engine.generate_stream(
+                message,
+                history=history,
+                max_new_tokens=max_tokens,
+                temperature=temperature,
+                top_p=top_p,
+                response_format=response_format,
+                json_schema=json_schema,
+                tools=tools,
+            ):
+                self._sse_write(event)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # client disconnected mid-stream
+        except Exception as e:  # noqa: BLE001 - report streaming failures in-band
+            try:
+                self._sse_write({"error": f"Generation failed: {e}"})
+            except Exception:
+                pass
+
+    def _sse_write(self, data):
+        payload = json.dumps(data).encode("utf-8")
+        self.wfile.write(b"data: " + payload + b"\n\n")
+        self.wfile.flush()
+
     def _send_json(self, data, status=200):
         payload = json.dumps(data).encode("utf-8")
         self.send_response(status)
