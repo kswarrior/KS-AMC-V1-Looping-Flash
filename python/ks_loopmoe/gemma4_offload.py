@@ -186,12 +186,15 @@ class OffloadedGemma4Engine:
         checkpoint_dir: str | Path,
         *,
         dtype: torch.dtype = torch.bfloat16,
-        lora_rank: int = 0,
+        lora_rank: Optional[int] = None,
         seed: int = 42,
+        trainable_state_path: Optional[str | Path] = None,
     ):
         self.checkpoint_dir = Path(checkpoint_dir)
         self.dtype = dtype
         self.seed = int(seed)
+        self.training = False
+        self._io_lock = threading.Lock()
         self.weights_path = self.checkpoint_dir / "model.safetensors"
         if not self.weights_path.exists():
             raise FileNotFoundError(f"Missing weights: {self.weights_path}")
@@ -204,11 +207,98 @@ class OffloadedGemma4Engine:
         self.config = KSAMCV1Config(**config_dict)
         self.metadata = meta
         self.conversion = meta.get("conversion") or {}
+        self.training_metadata: Dict[str, Any] = {}
+        self.overlay_meta: Optional[Dict[str, Any]] = None
+
+        # Optional serving overlay (trained routers/loop-gates/LoRA).  The
+        # 19 GB frozen weights are never rewritten: the overlay points at the
+        # small trainable state file saved by the training loop.
+        overlay_path = self.checkpoint_dir / "serving_overlay.json"
+        state_path = (
+            Path(trainable_state_path) if trainable_state_path is not None else None
+        )
+        skeleton_path: Optional[Path] = None
+        overlay_rank: Optional[int] = None
+        payload: Optional[Dict[str, Tensor]] = None
+        if overlay_path.exists():
+            with open(overlay_path, "r", encoding="utf-8") as fh:
+                overlay = json.load(fh)
+            if not isinstance(overlay, dict):
+                raise ValueError(f"Invalid overlay manifest: {overlay_path}")
+            expected_format = overlay.get("format")
+            if expected_format not in (None, "ks_amc_v1_gemma4_overlay_v1"):
+                raise ValueError(f"Unsupported overlay format: {expected_format!r}")
+            self.overlay_meta = overlay
+            if state_path is None:
+                state_path = self.checkpoint_dir / overlay.get(
+                    "trainable_state_file", "training_state.safetensors"
+                )
+            skeleton_path = self.checkpoint_dir / overlay.get(
+                "training_state_skeleton_file", "training_state_skeleton.json"
+            )
+            if overlay.get("lora_rank") is not None:
+                overlay_rank = int(overlay["lora_rank"])
+                if lora_rank is not None and int(lora_rank) != overlay_rank:
+                    raise ValueError(
+                        f"lora_rank={lora_rank} conflicts with overlay lora_rank={overlay_rank}"
+                    )
+            self.training_metadata = dict(overlay.get("training") or {})
+            if state_path is not None and state_path.exists():
+                expected_sha = overlay.get("trainable_state_sha256")
+                if expected_sha:
+                    actual_sha = compute_file_sha256(state_path)
+                    if actual_sha != expected_sha:
+                        raise ValueError(
+                            "Trainable overlay SHA-256 mismatch: "
+                            f"expected {expected_sha}, got {actual_sha}"
+                        )
+        if state_path is not None:
+            if not state_path.exists():
+                raise FileNotFoundError(f"Missing trainable state: {state_path}")
+            if skeleton_path is None:
+                for candidate in (
+                    state_path.parent / "training_state_skeleton.json",
+                    state_path.with_suffix(".skeleton.json"),
+                ):
+                    if candidate.exists():
+                        skeleton_path = candidate
+                        break
+            if skeleton_path is None or not skeleton_path.exists():
+                raise FileNotFoundError(
+                    f"Missing training state skeleton next to {state_path}"
+                )
+            with open(skeleton_path, "r", encoding="utf-8") as fh:
+                skeleton = json.load(fh)
+            restored = unpack_state_from_safetensors(state_path, skeleton)
+            payload = restored.get("trainable") if isinstance(restored, dict) else None
+            if not isinstance(payload, dict):
+                raise ValueError(
+                    f"Trainable state payload missing in {state_path}"
+                )
+
+        if lora_rank is None:
+            if overlay_rank is not None:
+                lora_rank = overlay_rank
+            elif payload is not None:
+                ranks = sorted(
+                    {
+                        int(t.shape[0])
+                        for k, t in payload.items()
+                        if k.startswith("lora_A.") and t.ndim == 2
+                    }
+                )
+                if len(ranks) > 1:
+                    raise ValueError(f"Inconsistent LoRA ranks in state: {ranks}")
+                lora_rank = ranks[0] if ranks else 0
+            else:
+                lora_rank = int((config_dict.get("gemma4") or {}).get("expert_lora_rank", 0))
+        self.lora_rank = int(lora_rank)
+        self._trainable_state_path = state_path
 
         # LoRA rank override for training builds (step-0 checkpoints store 0).
-        if lora_rank > 0:
+        if self.lora_rank > 0:
             self.config.gemma4 = dict(self.config.gemma4)
-            self.config.gemma4["expert_lora_rank"] = int(lora_rank)
+            self.config.gemma4["expert_lora_rank"] = self.lora_rank
         self.spec = Gemma4Spec.from_config(self.config)
 
         self.header, self.data_start = read_safetensors_header(self.weights_path)
@@ -236,6 +326,7 @@ class OffloadedGemma4Engine:
             "per_layer_tok_emb.weight",
             self.header,
             self.data_start,
+            lock=self._io_lock,
         )
 
         # Per-block resident small tensors (tiny; avoid re-fetching per exec).
@@ -262,14 +353,16 @@ class OffloadedGemma4Engine:
         # --- Trainable components -----------------------------------------
         self.trainable: Optional[nn.Module] = None
         self._trainable_state: Optional[TrainableState] = None
-        self._build_trainable(lora_rank)
+        self._build_trainable(self.lora_rank)
         self._sync_trainable_from_checkpoint()
+        if payload is not None:
+            self.load_trainable_state(TrainableState.from_payload(payload))
 
     # -- loading helpers ------------------------------------------------------
     _RAW_DTYPE_MAP = {
         "BF16": (torch.uint16, torch.bfloat16),
         "F32": (torch.float32, torch.float32),
-        "F16": (torch.float16, torch.float16),
+        "F16": (torch.uint16, torch.float16),
     }
 
     def _load_tensor(self, key: str) -> Tensor:
@@ -282,14 +375,71 @@ class OffloadedGemma4Engine:
         if info["dtype"] not in self._RAW_DTYPE_MAP:
             raise ValueError(f"Unsupported dtype for direct read: {info['dtype']}")
         base_dtype, target_dtype = self._RAW_DTYPE_MAP[info["dtype"]]
-        self._raw_fh.seek(self.data_start + begin)
-        raw = self._raw_fh.read(length)
+        with self._io_lock:
+            self._raw_fh.seek(self.data_start + begin)
+            raw = self._raw_fh.read(length)
         if len(raw) != length:
             raise IOError(f"Short read for tensor {key}")
         flat = torch.frombuffer(bytearray(raw), dtype=base_dtype)
         if base_dtype != target_dtype:
             flat = flat.view(target_dtype)
         return flat.view([int(s) for s in info["shape"]])
+
+    def check_all_tensors_finite(self) -> Dict[str, Any]:
+        """Stream every checkpoint tensor and check for NaN/Inf (bounded RAM)."""
+        import numpy as np
+
+        nonfinite: List[str] = []
+        tensors_checked = 0
+        float_tensors = 0
+        bytes_checked = 0
+        dtype_bytes = {"BF16": 2, "F16": 2, "F32": 4}
+        exponent_masks = {
+            "BF16": (np.uint16, np.uint16(0x7F80)),
+            "F16": (np.uint16, np.uint16(0x7C00)),
+            "F32": (np.uint32, np.uint32(0x7F800000)),
+        }
+        chunk_bytes = 64 * 1024 * 1024
+        with open(self.weights_path, "rb", buffering=0) as fh:
+            for key, info in self.header.items():
+                if key == "__metadata__":
+                    continue
+                tensors_checked += 1
+                begin, end = info["data_offsets"]
+                length = int(end - begin)
+                bytes_checked += length
+                dtype = info["dtype"]
+                if dtype not in exponent_masks:
+                    continue
+                float_tensors += 1
+                np_type, mask = exponent_masks[dtype]
+                elem = dtype_bytes[dtype]
+                fh.seek(self.data_start + begin)
+                remaining = length
+                bad = False
+                carry = b""
+                while remaining > 0:
+                    chunk = fh.read(min(chunk_bytes, remaining))
+                    if not chunk:
+                        raise IOError(f"Short read checking tensor {key}")
+                    remaining -= len(chunk)
+                    data = carry + chunk
+                    usable = (len(data) // elem) * elem
+                    carry = data[usable:]
+                    if usable:
+                        arr = np.frombuffer(data[:usable], dtype=np_type)
+                        if bool(((arr & mask) == mask).any()):
+                            bad = True
+                            break
+                if bad:
+                    nonfinite.append(key)
+        return {
+            "passed": not nonfinite,
+            "tensors_checked": tensors_checked,
+            "float_tensors_checked": float_tensors,
+            "bytes_checked": bytes_checked,
+            "nonfinite_tensors": nonfinite,
+        }
 
     def _build_trainable(self, lora_rank: int) -> None:
         spec = self.spec
