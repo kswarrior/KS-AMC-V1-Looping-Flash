@@ -24,24 +24,46 @@ DEFAULT_SYSTEM_PROMPT = (
 )
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
+GEMMA4_TOOL_CALL_RE = re.compile(
+    r"<\|tool_call>\s*(.*?)\s*<tool_call\|>", re.DOTALL
+)
 
 
-def load_chat_tokenizer(tokenizer_path: str) -> Any:
-    """Load the official Qwen2.5 ``AutoTokenizer`` with its chat template."""
-    from transformers import AutoTokenizer
+def _resolve_special_token_id(tokenizer: Any, token: str) -> Optional[int]:
+    """Return the id only when ``token`` is an exact vocabulary token.
 
-    path = Path(tokenizer_path)
-    if path.is_file():
-        path = path.parent
-    if not (path / "tokenizer.json").exists():
-        raise FileNotFoundError(f"Tokenizer not found under: {path}")
-    return AutoTokenizer.from_pretrained(str(path), local_files_only=True)
+    Many tokenizers silently map an unknown string to the UNK token id (e.g.
+    Gemma maps Qwen's ``<|im_end|>`` to ``<unk>``); round-tripping the id back
+    to the token prevents those bogus stop ids from being added.
+    """
+    try:
+        token_id = tokenizer.convert_tokens_to_ids(token)
+    except Exception:
+        return None
+    if not isinstance(token_id, int) or token_id < 0:
+        return None
+    try:
+        roundtrip = tokenizer.convert_ids_to_tokens(token_id)
+    except Exception:
+        roundtrip = None
+    if roundtrip != token:
+        return None
+    unk_id = getattr(tokenizer, "unk_token_id", None)
+    unk_token = getattr(tokenizer, "unk_token", None)
+    if token_id == unk_id and token != unk_token:
+        return None
+    return int(token_id)
 
 
 def get_stop_token_ids(tokenizer: Any, tokenizer_path: Optional[str] = None) -> List[int]:
-    """Resolve generation stop ids (Qwen2.5: ``<|im_end|>`` and ``<|endoftext|>``)."""
+    """Resolve generation stop ids from the tokenizer + generation_config.
+
+    ``generation_config.json`` is authoritative when present (Gemma 4:
+    ``[<eos>=1, <turn|>=106, <|tool_response>=50]``; Qwen2.5:
+    ``<|im_end|>`` / ``<|endoftext|>``).  Tokens are only added when they
+    actually exist in the vocabulary.
+    """
     ids: List[int] = []
-    candidates = ["<|im_end|>", "<|endoftext|>"]
     if tokenizer_path is not None:
         directory = Path(tokenizer_path)
         if directory.is_file():
@@ -57,24 +79,33 @@ def get_stop_token_ids(tokenizer: Any, tokenizer_path: Optional[str] = None) -> 
                     ids.extend(int(x) for x in eos if isinstance(x, int))
             except Exception:
                 pass
-    for token in candidates:
-        try:
-            token_id = tokenizer.convert_tokens_to_ids(token)
-        except Exception:
-            token_id = None
-        if isinstance(token_id, int) and token_id >= 0:
-            ids.append(int(token_id))
-    try:
-        eos = tokenizer.eos_token_id
-        if isinstance(eos, int):
-            ids.append(int(eos))
-    except Exception:
-        pass
+    eos = getattr(tokenizer, "eos_token_id", None)
+    if isinstance(eos, int):
+        ids.append(int(eos))
+    elif isinstance(eos, (list, tuple)):
+        ids.extend(int(x) for x in eos if isinstance(x, int))
+    for token in ("<|im_end|>", "<|endoftext|>", "<eos>", "<turn|>"):
+        token_id = _resolve_special_token_id(tokenizer, token)
+        if token_id is not None:
+            ids.append(token_id)
     out: List[int] = []
     for token_id in ids:
         if token_id not in out:
             out.append(token_id)
     return out
+
+
+def load_chat_tokenizer(tokenizer_path: str) -> Any:
+    """Load the official Qwen2.5 ``AutoTokenizer`` with its chat template."""
+    from transformers import AutoTokenizer
+
+    path = Path(tokenizer_path)
+    if path.is_file():
+        path = path.parent
+    if not (path / "tokenizer.json").exists():
+        raise FileNotFoundError(f"Tokenizer not found under: {path}")
+    return AutoTokenizer.from_pretrained(str(path), local_files_only=True)
+
 
 
 def normalize_messages(
