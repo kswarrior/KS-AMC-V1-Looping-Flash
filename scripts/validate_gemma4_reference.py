@@ -67,7 +67,8 @@ def load_reference_model(source_dir: Path, num_layers: int, num_kv_shared: int, 
     text_config = dict(source_config["text_config"])
     text_config["num_hidden_layers"] = num_layers
     text_config["num_kv_shared_layers"] = num_kv_shared
-    text_config["layer_types"] = text_config["layer_types"][:num_layers]
+    truncated_layer_types = list(text_config["layer_types"][:num_layers])
+    text_config["layer_types"] = list(truncated_layer_types)
     per_layer_config = {}
     for key, value in (text_config.get("per_layer_config") or {}).items():
         try:
@@ -88,6 +89,12 @@ def load_reference_model(source_dir: Path, num_layers: int, num_kv_shared: int, 
         "dtype": "bfloat16" if dtype == torch.bfloat16 else "float32",
     }
     hf_config = Gemma4Config(**config_dict)
+    # transformers' Gemma4TextConfig.__post_init__ forces the last layer to
+    # full_attention.  A truncated stack cut before a natural full-attention
+    # layer may legitimately end on a sliding layer (exactly like the
+    # truncated converted checkpoint); restore the source layer types so the
+    # reference matches the converted model it is compared against.
+    hf_config.text_config.layer_types = list(truncated_layer_types)
 
     with torch.device("meta"):
         ref_model = Gemma4ForConditionalGeneration(hf_config)
