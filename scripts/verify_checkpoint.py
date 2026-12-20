@@ -686,115 +686,120 @@ def verify_checkpoint(
                 if engine is not None:
                     engine.close()
         else:
-          model = None
-          try:
-            if is_safetensors and config is not None:
-                model, load_report = load_safetensors_model(
-                    path,
-                    config,
-                    device="cpu",
-                    metadata=metadata,
-                )
-                ckpt_info = {
-                    "checkpoint_format": "safetensors",
-                    "identity": metadata.get("identity", {}),
-                    "load_report": load_report,
-                }
-            else:
-                model, config, ckpt_info = load_checkpoint(
-                    str(path), device="cpu"
-                )
-            load_report = ckpt_info.get("load_report", {})
-            param_count = int(model.num_parameters())
-            expected_count = report.get("expected_parameter_count")
-            count_ok = expected_count is None or param_count == expected_count
-            add(
-                "model_load",
-                bool(load_report.get("tensors_loaded", 0) > 0),
-                loading=load_report.get("loading", "legacy_pytorch"),
-                tensors_loaded=load_report.get("tensors_loaded"),
-                bytes_loaded=load_report.get("bytes_loaded"),
-                parameter_count=param_count,
-                expected_parameter_count=expected_count,
-                parameter_count_matches=count_ok,
-            )
-            if not count_ok:
-                checks[-1]["passed"] = False
-
-            if config.tie_word_embeddings:
-                tied = (
-                    model.lm_head.weight.data_ptr() == model.tok_emb.weight.data_ptr()
-                )
-                add("tied_embeddings", bool(tied))
-            else:
-                add("tied_embeddings", True, skipped=True)
-
-            finite = True
-            for param in model.parameters():
-                if not bool(torch.isfinite(param).all().item()):
-                    finite = False
-                    break
-            add("all_weights_finite", finite)
-
-            model.eval()
-            tokenizer_obj = None
-            eos_id = None
-            if not skip_tokenizer:
-                try:
-                    tokenizer_obj, eos_id = load_tokenizer(
-                        str(Path(tokenizer)) if tokenizer else str(path.parent)
+            model = None
+            try:
+                if is_safetensors and config is not None:
+                    model, load_report = load_safetensors_model(
+                        path,
+                        config,
+                        device="cpu",
+                        metadata=metadata,
                     )
-                except Exception:  # noqa: BLE001 - optional for forward check
-                    tokenizer_obj = None
-            if tokenizer_obj is not None:
-                sample_ids = tokenizer_obj.encode(
-                    "def hello_world():", add_special_tokens=False
-                ).ids[:8]
-                sample_ids = [int(i) for i in sample_ids] or [1]
-            else:
-                sample_ids = [1, 2, 3, 4]
-            input_ids = torch.tensor([sample_ids], dtype=torch.long)
-            with torch.inference_mode():
-                logits = model(input_ids, return_aux_loss=False).logits
-            forward_ok = (
-                tuple(logits.shape) == (1, len(sample_ids), config.vocab_size)
-                and bool(torch.isfinite(logits).all().item())
-            )
-            add(
-                "forward_smoke",
-                forward_ok,
-                input_shape=list(input_ids.shape),
-                logits_shape=list(logits.shape),
-                logits_finite=bool(torch.isfinite(logits).all().item()),
-                logits_mean=round(float(logits.mean().item()), 6),
-                logits_std=round(float(logits.std().item()), 6),
-            )
-
-            if generate:
-                if tokenizer_obj is None:
-                    add("generation_smoke", False, error="tokenizer unavailable")
+                    ckpt_info = {
+                        "checkpoint_format": "safetensors",
+                        "identity": metadata.get("identity", {}),
+                        "load_report": load_report,
+                    }
                 else:
-                    result = generate_text(
-                        model,
-                        tokenizer_obj,
-                        prompt,
-                        max_new_tokens=max_new_tokens,
-                        temperature=0.0,
-                        top_k=None,
-                        top_p=1.0,
-                        eos_token_id=eos_id,
+                    model, config, ckpt_info = load_checkpoint(
+                        str(path), device="cpu"
                     )
-                    add(
-                        "generation_smoke",
-                        result["tokens_generated"] == max_new_tokens,
-                        prompt=prompt,
-                        continuation=result["continuation"],
-                        tokens_generated=result["tokens_generated"],
-                        tokens_per_second=result["tokens_per_second"],
+                load_report = ckpt_info.get("load_report", {})
+                param_count = int(model.num_parameters())
+                expected_count = report.get("expected_parameter_count")
+                count_ok = expected_count is None or param_count == expected_count
+                add(
+                    "model_load",
+                    bool(load_report.get("tensors_loaded", 0) > 0),
+                    loading=load_report.get("loading", "legacy_pytorch"),
+                    tensors_loaded=load_report.get("tensors_loaded"),
+                    bytes_loaded=load_report.get("bytes_loaded"),
+                    parameter_count=param_count,
+                    expected_parameter_count=expected_count,
+                    parameter_count_matches=count_ok,
+                )
+                if not count_ok:
+                    checks[-1]["passed"] = False
+
+                if config.tie_word_embeddings:
+                    tied = (
+                        model.lm_head.weight.data_ptr()
+                        == model.tok_emb.weight.data_ptr()
                     )
-                    report["generation"] = result
-        except Exception as exc:  # noqa: BLE001
-            add("model_load", False, error=str(exc))
+                    add("tied_embeddings", bool(tied))
+                else:
+                    add("tied_embeddings", True, skipped=True)
+
+                finite = True
+                for param in model.parameters():
+                    if not bool(torch.isfinite(param).all().item()):
+                        finite = False
+                        break
+                add("all_weights_finite", finite)
+
+                model.eval()
+                tokenizer_obj = None
+                eos_id = None
+                if not skip_tokenizer:
+                    try:
+                        tokenizer_obj, eos_id = load_tokenizer(
+                            str(Path(tokenizer)) if tokenizer else str(path.parent)
+                        )
+                    except Exception:  # noqa: BLE001 - optional for forward check
+                        tokenizer_obj = None
+                if tokenizer_obj is not None:
+                    sample_ids = tokenizer_obj.encode(
+                        "def hello_world():", add_special_tokens=False
+                    ).ids[:8]
+                    sample_ids = [int(i) for i in sample_ids] or [1]
+                else:
+                    sample_ids = [1, 2, 3, 4]
+                input_ids = torch.tensor([sample_ids], dtype=torch.long)
+                with torch.inference_mode():
+                    logits = model(input_ids, return_aux_loss=False).logits
+                forward_ok = (
+                    tuple(logits.shape) == (1, len(sample_ids), config.vocab_size)
+                    and bool(torch.isfinite(logits).all().item())
+                )
+                add(
+                    "forward_smoke",
+                    forward_ok,
+                    input_shape=list(input_ids.shape),
+                    logits_shape=list(logits.shape),
+                    logits_finite=bool(torch.isfinite(logits).all().item()),
+                    logits_mean=round(float(logits.mean().item()), 6),
+                    logits_std=round(float(logits.std().item()), 6),
+                )
+
+                if generate:
+                    if tokenizer_obj is None:
+                        add(
+                            "generation_smoke",
+                            False,
+                            error="tokenizer unavailable",
+                        )
+                    else:
+                        result = generate_text(
+                            model,
+                            tokenizer_obj,
+                            prompt,
+                            max_new_tokens=max_new_tokens,
+                            temperature=0.0,
+                            top_k=None,
+                            top_p=1.0,
+                            eos_token_id=eos_id,
+                        )
+                        add(
+                            "generation_smoke",
+                            result["tokens_generated"] == max_new_tokens,
+                            prompt=prompt,
+                            continuation=result["continuation"],
+                            tokens_generated=result["tokens_generated"],
+                            tokens_per_second=result["tokens_per_second"],
+                        )
+                        report["generation"] = result
+            except Exception as exc:  # noqa: BLE001
+                add("model_load", False, error=str(exc))
     else:
         add("model_load", True, skipped=True)
 
@@ -823,6 +828,11 @@ def main() -> int:
         "--tokenizer",
         default=None,
         help="Tokenizer directory or tokenizer.json (default: checkpoint directory)",
+    )
+    parser.add_argument(
+        "--overlay-dir",
+        default=None,
+        help="Optional serving_overlay.json directory (Gemma-4 offloaded checkpoints)",
     )
     parser.add_argument(
         "--skip-integrity",
@@ -866,6 +876,7 @@ def main() -> int:
         max_new_tokens=args.max_new_tokens,
         prompt=args.prompt,
         threads=args.threads,
+        overlay_dir=args.overlay_dir,
     )
     if args.json_out:
         out_path = Path(args.json_out)
