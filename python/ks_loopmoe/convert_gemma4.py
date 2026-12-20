@@ -48,7 +48,6 @@ from .checkpoint import (
     SAFETENSORS_NAME,
     build_integrity_manifest,
     compute_file_sha256,
-    tensor_sha256,
     verify_checkpoint_integrity,
     write_checkpoint_metadata,
     write_integrity_manifest,
