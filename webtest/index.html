@@ -218,6 +218,13 @@
       grid-column: 1 / -1;
     }
 
+    .agent-options .hint {
+      margin-top: 4px;
+      color: var(--fg-muted);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
     .input-wrapper {
       max-width: 900px;
       margin: 0 auto;
@@ -371,7 +378,8 @@
         </div>
         <div>
           <label for="max-tokens">Max new tokens</label>
-          <input id="max-tokens" type="number" min="1" max="512" value="96" />
+          <input id="max-tokens" type="number" min="1" max="2048" value="512" />
+          <div class="hint">Output cap (stops early at EOS). Long outputs are slow on CPU and share the 4096-token context with your prompt.</div>
         </div>
         <div class="full-width">
           <label for="json-schema">JSON Schema (required for JSON mode)</label>
