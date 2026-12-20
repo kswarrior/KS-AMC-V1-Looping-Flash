@@ -97,7 +97,8 @@ def _encode_chat(
     messages: Sequence[Dict[str, Any]],
     *,
     tools: Optional[Sequence[Dict[str, Any]]] = None,
-) -> Tuple[str, List[int]]:
+) -> Tuple[str, List[int], str, int]:
+    """Encode full chat text plus the generation-prompt prefix and its length."""
     text = format_chat_prompt(
         tokenizer,
         messages,
@@ -105,8 +106,27 @@ def _encode_chat(
         add_generation_prompt=False,
         system_prompt=None,
     )
-    ids = tokenizer.encode(text, add_special_tokens=False)
-    return text, ids
+    ids = [int(x) for x in tokenizer.encode(text, add_special_tokens=False)]
+    prompt_text = format_chat_prompt(
+        tokenizer,
+        messages[:-1],
+        tools=tools,
+        add_generation_prompt=True,
+        system_prompt=None,
+    )
+    prompt_ids = [int(x) for x in tokenizer.encode(prompt_text, add_special_tokens=False)]
+    if ids[: len(prompt_ids)] != prompt_ids:
+        # Tokenisation boundaries can differ by trailing newline handling in
+        # some fast tokenizers; fall back to the verified common prefix.
+        common = 0
+        for a, b in zip(ids, prompt_ids):
+            if a != b:
+                break
+            common += 1
+        if common == 0:
+            raise ValueError("Rendered assistant prompt is not a prefix of chat text")
+        prompt_ids = prompt_ids[:common]
+    return text, ids, prompt_text, len(prompt_ids)
 
 
 def _length_ok(ids: Sequence[int], min_tokens: int, max_tokens: int) -> bool:
@@ -154,7 +174,7 @@ def collect_codealpaca(
             {"role": "user", "content": user},
             {"role": "assistant", "content": output},
         ]
-        text, ids = _encode_chat(tokenizer, messages)
+        text, ids, prompt_text, prompt_tokens = _encode_chat(tokenizer, messages)
         if not _length_ok(ids, min_tokens, max_tokens):
             stats["rejected_length"] += 1
             continue
@@ -164,6 +184,9 @@ def collect_codealpaca(
             "row_index": int(idx),
             "text": text,
             "token_ids": ids,
+            "prompt_text": prompt_text,
+            "response_text": output,
+            "prompt_tokens": prompt_tokens,
             "prompt_chars": len(instruction) + len(extra_input),
             "response_chars": len(output),
         })
@@ -243,7 +266,9 @@ def collect_hermes_tools(
             {"role": "user", "content": user_value.strip()},
             {"role": "assistant", "content": assistant_value.strip()},
         ]
-        text, ids = _encode_chat(tokenizer, messages, tools=tools)
+        text, ids, prompt_text, prompt_tokens = _encode_chat(
+            tokenizer, messages, tools=tools
+        )
         if not _length_ok(ids, min_tokens, max_tokens):
             stats["rejected_length"] += 1
             continue
@@ -253,6 +278,9 @@ def collect_hermes_tools(
             "row_index": int(idx),
             "text": text,
             "token_ids": ids,
+            "prompt_text": prompt_text,
+            "response_text": assistant_value.strip(),
+            "prompt_tokens": prompt_tokens,
             "tools": tools,
             "tool_call_count": len(parsed["tool_calls"]),
             "prompt_chars": len(user_value),
@@ -339,7 +367,7 @@ def collect_hermes_json(
             {"role": "user", "content": user_value.strip()},
             {"role": "assistant", "content": target_json},
         ]
-        text, ids = _encode_chat(tokenizer, messages)
+        text, ids, prompt_text, prompt_tokens = _encode_chat(tokenizer, messages)
         if not _length_ok(ids, min_tokens, max_tokens):
             stats["rejected_length"] += 1
             continue
@@ -349,6 +377,9 @@ def collect_hermes_json(
             "row_index": int(idx),
             "text": text,
             "token_ids": ids,
+            "prompt_text": prompt_text,
+            "response_text": target_json,
+            "prompt_tokens": prompt_tokens,
             "schema": schema,
             "prompt_chars": len(user_value),
             "response_chars": len(target_json),
@@ -413,6 +444,79 @@ def pack_examples(
     return tokens
 
 
+def pack_examples_with_mask(
+    examples: Sequence[Dict[str, Any]],
+    *,
+    separator_id: int = EOS_SEPARATOR_ID,
+) -> Tuple[List[int], List[int]]:
+    """Pack tokenized examples and a 1/0 supervised mask (assistant tokens=1).
+
+    The assistant target mask includes the trailing ``<|im_end|>`` token so
+    the model learns when to stop, but excludes the document separator.
+    """
+    tokens: List[int] = []
+    mask: List[int] = []
+    for ex in examples:
+        ids = [int(x) for x in ex["token_ids"]]
+        prompt_tokens = int(ex.get("prompt_tokens", 0))
+        prompt_tokens = max(0, min(prompt_tokens, len(ids)))
+        tokens.extend(ids)
+        mask.extend([0] * prompt_tokens + [1] * (len(ids) - prompt_tokens))
+        tokens.append(int(separator_id))
+        mask.append(0)
+    return tokens, mask
+
+
+class AssistantPackedDataset(Dataset):
+    """Fixed-length packed chunks with a supervised assistant-token mask."""
+
+    def __init__(
+        self,
+        token_ids: Sequence[int],
+        token_mask: Sequence[int],
+        sequence_length: int,
+        *,
+        min_supervised_tokens: int = 4,
+        shuffle: bool = False,
+        seed: int = 42,
+        max_windows: Optional[int] = None,
+    ):
+        self.sequence_length = int(sequence_length)
+        if len(token_ids) != len(token_mask):
+            raise ValueError("token_ids and token_mask lengths differ")
+        self.inputs: List[torch.Tensor] = []
+        self.labels: List[torch.Tensor] = []
+        self.masks: List[torch.Tensor] = []
+        seq_len = self.sequence_length
+        total = len(token_ids)
+        for start in range(0, max(0, total - seq_len - 1) + 1, seq_len):
+            inp = token_ids[start:start + seq_len]
+            tgt = token_ids[start + 1:start + seq_len + 1]
+            lab_mask = token_mask[start + 1:start + seq_len + 1]
+            if len(inp) != seq_len or len(tgt) != seq_len:
+                continue
+            if int(sum(lab_mask)) < int(min_supervised_tokens):
+                continue
+            self.inputs.append(torch.tensor(inp, dtype=torch.long))
+            self.labels.append(torch.tensor(tgt, dtype=torch.long))
+            self.masks.append(torch.tensor(lab_mask, dtype=torch.bool))
+        self.order = list(range(len(self.inputs)))
+        if shuffle:
+            random.Random(seed).shuffle(self.order)
+        if max_windows is not None:
+            self.order = self.order[: int(max_windows)]
+        self.supervised_tokens = int(
+            sum(int(m.sum().item()) for m in self.masks)
+        )
+
+    def __len__(self) -> int:
+        return len(self.order)
+
+    def __getitem__(self, index: int):
+        idx = self.order[index]
+        return self.inputs[idx], self.labels[idx], self.masks[idx]
+
+
 def select_split(
     examples: Sequence[Dict[str, Any]],
     *,
@@ -475,6 +579,10 @@ def build_qwen_agent_data(
     )
     train_tokens = pack_examples(train_examples)
     val_tokens = pack_examples(val_examples)
+    train_packed_tokens, train_packed_mask = pack_examples_with_mask(train_examples)
+    val_packed_tokens, val_packed_mask = pack_examples_with_mask(val_examples)
+    train_supervised_tokens = int(sum(train_packed_mask))
+    val_supervised_tokens = int(sum(val_packed_mask))
 
     def source_counts(items: Sequence[Dict[str, Any]]) -> Dict[str, int]:
         counts: Dict[str, int] = {}
@@ -506,6 +614,8 @@ def build_qwen_agent_data(
             "val_by_source": source_counts(val_examples),
             "train_tokens": len(train_tokens),
             "val_tokens": len(val_tokens),
+            "train_supervised_assistant_tokens": train_supervised_tokens,
+            "val_supervised_assistant_tokens": val_supervised_tokens,
             "separator_token_id": int(EOS_SEPARATOR_ID),
         },
     }
@@ -514,6 +624,10 @@ def build_qwen_agent_data(
         "val_examples": val_examples,
         "train_tokens": train_tokens,
         "val_tokens": val_tokens,
+        "train_packed_tokens": train_packed_tokens,
+        "train_packed_mask": train_packed_mask,
+        "val_packed_tokens": val_packed_tokens,
+        "val_packed_mask": val_packed_mask,
         "report": report,
     }
 
